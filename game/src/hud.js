@@ -1,212 +1,242 @@
-// The interface layer: the crystal counter, the gravity badge, the compass, the timer, the hotbar and
-// the title/win/lose screens. It only reads game state and writes DOM, so the 3D loop stays free of
-// page concerns.
-import { BLOCKS, CRYSTALS, GRAVITY_UP, HOTBAR, SCORE } from './config.js';
+// The interface: shard counter, clock, gravity badge, compass, hotbar, toasts and the three full
+// screens. It only touches the DOM when a value actually changes, so the game loop stays cheap, and it
+// builds the hotbar's block icons straight out of the texture atlas.
+import { BLOCKS, HOTBAR, TILE } from './config.js';
 
-const CARDINALS = [
-  { label: 'N', bearing: 0 },
-  { label: 'E', bearing: 90 },
-  { label: 'S', bearing: 180 },
-  { label: 'W', bearing: 270 },
-];
+const DIRECTION_NAMES = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+const TILE_PX = 64;
+const COLS = 4;
 
-const normalizeDegrees = (deg) => {
-  let d = deg;
-  while (d > 180) d -= 360;
-  while (d < -180) d += 360;
-  return d;
-};
-
-/** Seconds as m:ss. */
-export function clockText(seconds) {
-  const total = Math.max(0, Math.floor(seconds));
-  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
-}
-
-/** The run's score: crystals gathered, plus the time still on the clock. */
-export function scoreOf(crystals, seconds) {
-  return crystals * SCORE.perCrystal + Math.max(0, SCORE.timeBonusCap - Math.floor(seconds) * SCORE.timePenaltyPerSecond);
+/** Format seconds as m:ss. */
+export function formatTime(seconds) {
+  const whole = Math.max(0, Math.floor(seconds));
+  const minutes = Math.floor(whole / 60);
+  const rest = whole % 60;
+  return `${minutes}:${rest.toString().padStart(2, '0')}`;
 }
 
 export class Hud {
-  constructor() {
-    const byId = (id) => document.getElementById(id);
-    this.root = byId('hud');
-    this.titleScreen = byId('titleScreen');
-    this.winScreen = byId('winScreen');
-    this.loseScreen = byId('loseScreen');
-    this.crystalCount = byId('crystalCount');
-    this.pips = byId('crystalPips');
-    this.objective = byId('objectiveText');
-    this.timer = byId('timer');
-    this.gravityBadge = byId('gravityBadge');
-    this.gravityArrow = byId('gravityArrow');
-    this.gravityLabel = byId('gravityLabel');
-    this.compassTrack = byId('compassTrack');
-    this.toast = byId('toast');
-    this.hotbar = byId('hotbar');
-    this.crosshair = byId('crosshair');
-    this.winTime = byId('winTime');
-    this.winScore = byId('winScore');
-    this.loseTime = byId('loseTime');
-    this.loseCrystals = byId('loseCrystals');
-    this.loseDetail = byId('loseDetail');
+  constructor(textures) {
+    this.textures = textures;
+    this.root = document.getElementById('hud');
+    this.timerEl = document.getElementById('timer');
+    this.countEl = document.getElementById('crystalCount');
+    this.pipsEl = document.getElementById('crystalPips');
+    this.objectiveEl = document.getElementById('objectiveText');
+    this.gravityBadge = document.getElementById('gravityBadge');
+    this.gravityArrow = document.getElementById('gravityArrow');
+    this.gravityLabel = document.getElementById('gravityLabel');
+    this.compassTrack = document.getElementById('compassTrack');
+    this.hotbarEl = document.getElementById('hotbar');
+    this.toastEl = document.getElementById('toast');
+    this.crosshair = document.getElementById('crosshair');
+    this.screens = {
+      title: document.getElementById('screen-title'),
+      win: document.getElementById('screen-win'),
+      lose: document.getElementById('screen-lose'),
+    };
+    this.winTime = document.getElementById('winTime');
+    this.winScore = document.getElementById('winScore');
+    this.winCrystals = document.getElementById('winCrystals');
+    this.loseDetail = document.getElementById('loseDetail');
+    this.loseCrystals = document.getElementById('loseCrystals');
+    this.loseTime = document.getElementById('loseTime');
+    this.pointerHint = document.getElementById('pointerHint');
 
-    this.pipEls = [];
-    for (let i = 0; i < CRYSTALS; i += 1) {
-      const pip = document.createElement('i');
-      this.pips.appendChild(pip);
-      this.pipEls.push(pip);
-    }
-
-    this.slotEls = [];
-    HOTBAR.forEach((id, index) => {
-      const slot = document.createElement('div');
-      slot.className = 'slot';
-      slot.innerHTML = `<span class="num">${index + 1}</span><span class="swatch"></span>`;
-      slot.querySelector('.swatch').style.background = `linear-gradient(160deg, ${BLOCKS[id].color}, ${shade(BLOCKS[id].color, -34)})`;
-      slot.title = BLOCKS[id].name;
-      this.hotbar.appendChild(slot);
-      this.slotEls.push(slot);
-    });
-
-    this.cardinalEls = CARDINALS.map((cardinal) => {
-      const mark = document.createElement('div');
-      mark.className = 'compass-mark cardinal';
-      mark.textContent = cardinal.label;
-      this.compassTrack.appendChild(mark);
-      return { mark, bearing: cardinal.bearing };
-    });
-    this.targetMark = document.createElement('div');
-    this.targetMark.className = 'compass-mark target';
-    this.targetMark.textContent = '◆';
-    this.compassTrack.appendChild(this.targetMark);
-
+    this.cache = { timer: '', count: -1, gravity: 0, objective: '', compass: 9999, selected: -1 };
     this.toastTimer = 0;
-    this.selected = -1;
-    this.setGravity(1);
-    this.setCrystals(0);
+    this.pips = [];
+    this.slots = [];
+    this.buildPips(6);
+    this.buildHotbar();
+    this.buildCompass();
   }
 
-  /** Show or hide the whole in-play HUD. */
-  setVisible(visible) {
+  /** One pip per crystal in the run. */
+  buildPips(total) {
+    this.pipsEl.innerHTML = '';
+    this.pips = [];
+    for (let i = 0; i < total; i += 1) {
+      const pip = document.createElement('span');
+      pip.className = 'pip';
+      this.pipsEl.appendChild(pip);
+      this.pips.push(pip);
+    }
+  }
+
+  /** The tile index a block shows in the hotbar. */
+  iconTile(def) {
+    if (def.plant) return def.tile.side;
+    if (def.id === BLOCKS.find((b) => b.id === def.id).id && def.tile.side === TILE.GRASS_SIDE) return TILE.GRASS_SIDE;
+    return def.tile.side;
+  }
+
+  /** Fill the hotbar with one drawn icon per placeable block. */
+  buildHotbar() {
+    this.hotbarEl.innerHTML = '';
+    this.slots = [];
+    for (let i = 0; i < HOTBAR.length; i += 1) {
+      const id = HOTBAR[i];
+      const def = BLOCKS[id];
+      const slot = document.createElement('div');
+      slot.className = 'slot';
+      const canvas = document.createElement('canvas');
+      canvas.width = 48;
+      canvas.height = 48;
+      canvas.className = 'slot-icon';
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = false;
+      const tile = def.plant ? def.tile.side : id === 1 ? TILE.GRASS_SIDE : def.tile.side;
+      const col = tile % COLS;
+      const row = Math.floor(tile / COLS);
+      ctx.drawImage(
+        this.textures.atlas.image,
+        col * TILE_PX + 1, row * TILE_PX + 1, TILE_PX - 2, TILE_PX - 2,
+        0, 0, 48, 48,
+      );
+      if (def.plant) {
+        ctx.globalCompositeOperation = 'destination-over';
+        ctx.fillStyle = 'rgba(12, 26, 34, 0.55)';
+        ctx.fillRect(0, 0, 48, 48);
+      }
+      const key = document.createElement('span');
+      key.className = 'slot-key';
+      key.textContent = String(i + 1);
+      const name = document.createElement('span');
+      name.className = 'slot-name';
+      name.textContent = def.name;
+      slot.appendChild(canvas);
+      slot.appendChild(key);
+      slot.appendChild(name);
+      this.hotbarEl.appendChild(slot);
+      this.slots.push(slot);
+    }
+  }
+
+  /** A tape of compass directions that slides under a fixed marker. */
+  buildCompass() {
+    this.compassTrack.innerHTML = '';
+    const tape = document.createElement('div');
+    tape.className = 'compass-tape';
+    for (let copy = 0; copy < 3; copy += 1) {
+      for (let i = 0; i < 8; i += 1) {
+        const mark = document.createElement('span');
+        mark.className = `compass-mark${i === 0 ? ' north' : ''}${i % 2 === 0 ? ' major' : ''}`;
+        mark.textContent = DIRECTION_NAMES[i];
+        tape.appendChild(mark);
+      }
+    }
+    this.compassTrack.appendChild(tape);
+    this.compassTape = tape;
+  }
+
+  showHud(visible) {
     this.root.classList.toggle('hidden', !visible);
   }
 
-  /** Show the title screen (and hide the end screens). */
-  showTitle() {
-    this.titleScreen.classList.remove('hidden');
-    this.winScreen.classList.add('hidden');
-    this.loseScreen.classList.add('hidden');
-    this.root.classList.add('hidden');
+  /** Show one of title, win or lose, hiding the rest. `null` hides them all. */
+  showScreen(name) {
+    for (const [key, el] of Object.entries(this.screens)) {
+      if (el === null) continue;
+      el.classList.toggle('visible', key === name);
+      el.setAttribute('aria-hidden', key === name ? 'false' : 'true');
+    }
   }
 
-  /** Leave the title for play. */
-  hideTitle() {
-    this.titleScreen.classList.add('hidden');
-    this.winScreen.classList.add('hidden');
-    this.loseScreen.classList.add('hidden');
-    this.root.classList.remove('hidden');
+  /** Show or hide the little "click to look around" prompt. */
+  showPointerHint(visible) {
+    if (this.pointerHint !== null) this.pointerHint.classList.toggle('hidden', !visible);
   }
 
-  /** The gravity badge, gold and pointed up while the world is upside-down. */
-  setGravity(sign) {
-    const up = sign === GRAVITY_UP;
-    this.gravityBadge.classList.toggle('up', up);
-    this.gravityBadge.classList.toggle('down', !up);
-    this.gravityArrow.textContent = up ? '▲' : '▼';
-    this.gravityLabel.textContent = up ? 'GRAVITY UP' : 'GRAVITY DOWN';
+  setCrystals(taken, total) {
+    if (this.cache.count === taken) return;
+    this.cache.count = taken;
+    this.countEl.textContent = String(taken);
+    for (let i = 0; i < this.pips.length; i += 1) {
+      this.pips[i].classList.toggle('lit', i < taken);
+    }
   }
 
-  /** Crystals taken, with a pip lit for each. */
-  setCrystals(count) {
-    this.crystalCount.textContent = `${count} / ${CRYSTALS}`;
-    this.pipEls.forEach((pip, index) => pip.classList.toggle('on', index < count));
-  }
-
-  setTime(seconds) {
-    this.timer.textContent = clockText(seconds);
+  setTimer(seconds) {
+    const text = formatTime(seconds);
+    if (this.cache.timer === text) return;
+    this.cache.timer = text;
+    this.timerEl.textContent = text;
   }
 
   setObjective(text) {
-    if (this.objective.textContent !== text) this.objective.textContent = text;
+    if (this.cache.objective === text) return;
+    this.cache.objective = text;
+    this.objectiveEl.textContent = text;
   }
 
-  setHotbar(index) {
-    if (index === this.selected) return;
-    this.selected = index;
-    this.slotEls.forEach((slot, i) => slot.classList.toggle('active', i === index));
+  setGravity(sign) {
+    if (this.cache.gravity === sign) return;
+    this.cache.gravity = sign;
+    const up = sign < 0;
+    this.gravityBadge.classList.toggle('up', up);
+    this.gravityBadge.classList.toggle('down', !up);
+    this.gravityArrow.textContent = up ? '↑' : '↓';
+    this.gravityLabel.textContent = up ? 'GRAVITY UP' : 'GRAVITY DOWN';
   }
 
-  setCrosshairVisible(visible) {
-    this.crosshair.style.display = visible ? '' : 'none';
-  }
-
-  toastMessage(message, seconds = 2.4) {
-    this.toast.textContent = message;
-    this.toast.classList.add('show');
-    this.toastTimer = seconds;
-  }
-
-  tickToast(dt) {
-    if (this.toastTimer <= 0) return;
-    this.toastTimer -= dt;
-    if (this.toastTimer <= 0) this.toast.classList.remove('show');
-  }
-
-  /** Place the compass letters and the diamond that points at the nearest waiting crystal. */
-  updateCompass(cameraBearing, nearest) {
-    for (const { mark, bearing } of this.cardinalEls) {
-      const rel = normalizeDegrees(bearing - cameraBearing);
-      if (Math.abs(rel) > 100) {
-        mark.style.display = 'none';
-        continue;
-      }
-      mark.style.display = '';
-      mark.style.left = `${50 + (rel / 100) * 50}%`;
-      mark.style.opacity = String(1 - Math.abs(rel) / 150);
+  setSelected(index) {
+    if (this.cache.selected === index) return;
+    this.cache.selected = index;
+    for (let i = 0; i < this.slots.length; i += 1) {
+      this.slots[i].classList.toggle('active', i === index);
     }
-    if (nearest === null) {
-      this.targetMark.style.display = 'none';
-      return;
+  }
+
+  /** Aim the compass tape at the camera's yaw. */
+  setCompass(yaw) {
+    const degrees = ((-yaw * 180) / Math.PI % 360 + 360) % 360;
+    if (Math.abs(degrees - this.cache.compass) < 0.35) return;
+    this.cache.compass = degrees;
+    // Three copies of an eight-mark tape, each mark 46px wide.
+    const markWidth = 46;
+    const tapeWidth = markWidth * 8;
+    const offset = (degrees / 360) * tapeWidth;
+    this.compassTape.style.transform = `translateX(${-tapeWidth - offset + markWidth / 2}px)`;
+  }
+
+  /** A short message that fades itself out. */
+  toast(text, ms = 2100) {
+    this.toastEl.textContent = text;
+    this.toastEl.classList.remove('show');
+    // Restart the animation even when two toasts arrive back to back.
+    void this.toastEl.offsetWidth;
+    this.toastEl.classList.add('show');
+    this.toastTimer = ms / 1000;
+  }
+
+  tick(dt) {
+    if (this.toastTimer > 0) {
+      this.toastTimer -= dt;
+      if (this.toastTimer <= 0) this.toastEl.classList.remove('show');
     }
-    const rel = normalizeDegrees(nearest.bearing - cameraBearing);
-    if (Math.abs(rel) > 100) {
-      this.targetMark.style.display = 'none';
-      return;
-    }
-    this.targetMark.style.display = '';
-    this.targetMark.style.left = `${50 + (rel / 100) * 50}%`;
-    this.targetMark.textContent = `◆ ${Math.round(nearest.distance)}m`;
   }
 
-  showWin(seconds, crystals) {
-    this.root.classList.add('hidden');
-    this.titleScreen.classList.add('hidden');
-    this.loseScreen.classList.add('hidden');
-    this.winTime.textContent = clockText(seconds);
-    this.winScore.textContent = String(scoreOf(crystals, seconds));
-    this.winScreen.classList.remove('hidden');
+  /** Mark the crosshair lit when a block is in reach. */
+  setAiming(aiming) {
+    this.crosshair.classList.toggle('aiming', aiming);
   }
 
-  showLose(seconds, crystals, detail) {
-    this.root.classList.add('hidden');
-    this.titleScreen.classList.add('hidden');
-    this.winScreen.classList.add('hidden');
-    this.loseTime.textContent = clockText(seconds);
-    this.loseCrystals.textContent = `${crystals} / ${CRYSTALS}`;
-    this.loseDetail.textContent = detail;
-    this.loseScreen.classList.remove('hidden');
+  /** Fill in and show the win card. */
+  showWin({ time, score, crystals, total }) {
+    if (this.winTime !== null) this.winTime.textContent = formatTime(time);
+    if (this.winScore !== null) this.winScore.textContent = score.toLocaleString('en-US');
+    if (this.winCrystals !== null) this.winCrystals.textContent = `${crystals}/${total}`;
+    this.showScreen('win');
   }
-}
 
-/** Darken (or lighten, for a positive amount) a #rrggbb colour by `amount` per channel. */
-function shade(hex, amount) {
-  const value = parseInt(hex.slice(1), 16);
-  const r = Math.max(0, Math.min(255, (value >> 16) + amount));
-  const g = Math.max(0, Math.min(255, ((value >> 8) & 255) + amount));
-  const b = Math.max(0, Math.min(255, (value & 255) + amount));
-  return `rgb(${r}, ${g}, ${b})`;
+  /** Fill in and show the lose card. */
+  showLose({ reason, detail, crystals, total, time }) {
+    if (this.loseDetail !== null) this.loseDetail.textContent = reason;
+    if (this.loseCrystals !== null) this.loseCrystals.textContent = `${crystals}/${total}`;
+    if (this.loseTime !== null) this.loseTime.textContent = formatTime(time);
+    this.showScreen('lose');
+  }
 }
 
 // Authored in this session.

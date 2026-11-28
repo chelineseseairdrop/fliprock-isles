@@ -6,13 +6,13 @@ import * as THREE from 'three';
 import { AIR, BLOCKS, CHUNK } from './config.js';
 import { hash2 } from './rng.js';
 
-// Each face: outward normal, the two axes that span it, its four corners in counter-clockwise order seen
-// from outside, and which of the block's three tiles it wears.
+// Each face: outward normal, the two axes that span it, a base shade, its four corners in
+// counter-clockwise order seen from outside, and which of the block's three tiles it wears.
 const FACES = [
   {
     normal: [1, 0, 0],
     axes: [1, 2],
-    shade: 0.8,
+    shade: 0.86,
     tile: 'side',
     corners: [
       [1, 0, 1, 0, 0],
@@ -24,7 +24,7 @@ const FACES = [
   {
     normal: [-1, 0, 0],
     axes: [1, 2],
-    shade: 0.87,
+    shade: 0.8,
     tile: 'side',
     corners: [
       [0, 0, 0, 0, 0],
@@ -48,7 +48,7 @@ const FACES = [
   {
     normal: [0, -1, 0],
     axes: [0, 2],
-    shade: 0.5,
+    shade: 0.72,
     tile: 'bottom',
     corners: [
       [0, 0, 0, 0, 0],
@@ -60,7 +60,7 @@ const FACES = [
   {
     normal: [0, 0, 1],
     axes: [0, 1],
-    shade: 0.74,
+    shade: 0.9,
     tile: 'side',
     corners: [
       [0, 0, 1, 0, 0],
@@ -72,7 +72,7 @@ const FACES = [
   {
     normal: [0, 0, -1],
     axes: [0, 1],
-    shade: 0.9,
+    shade: 0.76,
     tile: 'side',
     corners: [
       [1, 0, 0, 0, 0],
@@ -84,15 +84,15 @@ const FACES = [
 ];
 
 // Ambient occlusion, brightest to darkest.
-const AO_STEPS = [0.48, 0.66, 0.84, 1.0];
-// How much each face's brightness is tinted toward the sun's warm side.
+const AO_STEPS = [0.55, 0.72, 0.87, 1.0];
+// How much each face's brightness is tinted: the sun's warm side, the cool shade side.
 const TINTS = [
-  [1.0, 0.99, 0.96],
-  [0.97, 0.98, 1.0],
+  [1.0, 0.97, 0.92],
+  [0.94, 0.97, 1.0],
   [1.0, 1.0, 1.0],
-  [0.92, 0.94, 1.0],
-  [0.99, 1.0, 1.0],
-  [0.96, 0.97, 1.0],
+  [0.9, 0.94, 1.0],
+  [1.0, 0.99, 0.97],
+  [0.95, 0.97, 1.0],
 ];
 
 /** A growable pile of vertices and triangles for one kind of block. */
@@ -106,7 +106,7 @@ class MeshBuilder {
     this.vertexCount = 0;
   }
 
-  /** Append one quad: four [x,y,z,u,v] corners and a vertex colour. */
+  /** Append one quad: four [x,y,z,u,v] corners, a normal, brightness and a vertex colour. */
   quad(corners, normal, shade, tint, uvBox, colorScale, ao) {
     const base = this.vertexCount;
     for (let i = 0; i < 4; i += 1) {
@@ -155,16 +155,14 @@ function cornerOcclusion(world, x, y, z, face, corner) {
   const side1 = world.isOpaque(nx + o1[0], ny + o1[1], nz + o1[2]) ? 1 : 0;
   const side2 = world.isOpaque(nx + o2[0], ny + o2[1], nz + o2[2]) ? 1 : 0;
   if (side1 === 1 && side2 === 1) return 0;
-  const cornerOccluded = world.isOpaque(nx + o1[0] + o2[0], ny + o1[1] + o2[1], nz + o1[2] + o2[2]) ? 1 : 0;
-  return 3 - (side1 + side2 + cornerOccluded);
+  const both = world.isOpaque(nx + o1[0] + o2[0], ny + o1[1] + o2[1], nz + o1[2] + o2[2]) ? 1 : 0;
+  return 3 - (side1 + side2 + both);
 }
 
 /** Add the two crossed quads of a plant block at x,y,z. */
-function addPlant(plants, world, x, y, z, id, uvBox, tint) {
-  const scale = 1.0;
-  const low = 0.12;
-  const high = 0.88;
-  const normal = [0, 1, 0];
+function addPlant(plants, x, y, z, uvBox, tint) {
+  const low = 0.14;
+  const high = 0.86;
   const planes = [
     [
       [low, 0, 0.5, 0, 0],
@@ -182,16 +180,15 @@ function addPlant(plants, world, x, y, z, id, uvBox, tint) {
   for (const plane of planes) {
     const base = plants.vertexCount;
     for (const c of plane) {
-      plants.positions.push(x + c[0], y + c[1] * scale, z + c[2]);
+      plants.positions.push(x + c[0], y + c[1], z + c[2]);
+      // Plant quads face up so the sun lights their tops and the sky fill keeps them alive.
       plants.normals.push(0, 1, 0);
       plants.uvs.push(uvBox.u0 + (uvBox.u1 - uvBox.u0) * c[3], uvBox.v0 + (uvBox.v1 - uvBox.v0) * c[4]);
-      // Plants keep a little of the daylight so they never read as black when the sun is behind them.
-      plants.colors.push(0.92 * tint[0], 0.92 * tint[1], 0.92 * tint[2]);
+      plants.colors.push(1.0 * tint[0], 1.0 * tint[1], 1.0 * tint[2]);
     }
     plants.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
     plants.vertexCount += 4;
   }
-  void normal;
 }
 
 /**
@@ -204,25 +201,26 @@ export function meshChunk(world, chunkX, chunkZ, uv) {
   const plants = new MeshBuilder();
   const x0 = chunkX * CHUNK;
   const z0 = chunkZ * CHUNK;
+  const height = world.height;
 
   for (let z = z0; z < z0 + CHUNK; z += 1) {
     for (let x = x0; x < x0 + CHUNK; x += 1) {
-      for (let y = 0; y < world.height; y += 1) {
+      for (let y = 0; y < height; y += 1) {
         const id = world.get(x, y, z);
         if (id === AIR) continue;
         const def = BLOCKS[id];
         if (def.plant === true) {
-          const uvBox = uv(def.tile.top);
-          addPlant(plants, world, x, y, z, id, uvBox, TINTS[2]);
+          addPlant(plants, x, y, z, uv(def.tile.top), [0.98, 0.99, 0.9]);
           continue;
         }
         const builder = def.glow ? glow : solid;
-        const colorScale = 0.94 + hash2(x * 7 + y * 13, z * 5 + y * 3, 91) * 0.12;
+        const colorScale = 0.95 + hash2(x * 7 + y * 13, z * 5 + y * 3, 91) * 0.1;
         for (let f = 0; f < FACES.length; f += 1) {
           const face = FACES[f];
-          const neighbour = world.get(x + face.normal[0], y + face.normal[1], z + face.normal[2]);
-          if (world.isOpaque(x + face.normal[0], y + face.normal[1], z + face.normal[2])) continue;
-          void neighbour;
+          const ox = x + face.normal[0];
+          const oy = y + face.normal[1];
+          const oz = z + face.normal[2];
+          if (world.isOpaque(ox, oy, oz)) continue;
           const uvBox = uv(def.tile[face.tile]);
           const ao = def.glow
             ? null

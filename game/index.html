@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fliprock Isles — a voxel world with flipped gravity</title>
+<link rel="stylesheet" href="./src/styles.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three.module.min.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app">
+  <canvas id="view" aria-label="Fliprock Isles: a floating voxel island with glowing sky-crystals, and an upside-down island overhead"></canvas>
+  <div id="vignette"></div>
+
+  <div id="hud" class="hidden">
+    <div class="hud-top">
+      <div class="panel objective-panel">
+        <div class="brand">FLIPROCK ISLES</div>
+        <div class="crystal-row">
+          <span class="crystal-glyph">◆</span>
+          <span id="crystalCount">0 / 6</span>
+          <span id="crystalPips" class="pips"></span>
+        </div>
+        <div class="objective" id="objectiveText">Collect the six sky-crystals</div>
+      </div>
+
+      <div class="compass" id="compass">
+        <div class="compass-track" id="compassTrack"></div>
+        <div class="compass-needle"></div>
+      </div>
+
+      <div class="panel status-panel">
+        <div class="timer" id="timer">0:00</div>
+        <div class="gravity-badge down" id="gravityBadge">
+          <span class="gravity-arrow" id="gravityArrow">▼</span>
+          <span id="gravityLabel">GRAVITY DOWN</span>
+        </div>
+      </div>
+    </div>
+
+    <div id="crosshair"><span></span><span></span></div>
+    <div id="toast"></div>
+    <div id="hotbar"></div>
+    <div id="hint">WASD move · SPACE jump · G flip gravity · CLICK break · RIGHT CLICK place · 1–5 blocks</div>
+  </div>
+
+  <div id="titleScreen" class="screen">
+    <div class="title-card">
+      <div class="eyebrow">A VOXEL WORLD TURNED INSIDE OUT</div>
+      <h1>FLIPROCK<br>ISLES</h1>
+      <div class="rule"></div>
+      <p class="tagline">Three crystals wait on the meadow. Three hang beneath the sky isle.<br>Only a gravity flip can reach them.</p>
+      <div class="controls">
+        <span><kbd>WASD</kbd> walk</span>
+        <span><kbd>SPACE</kbd> jump</span>
+        <span><kbd>G</kbd> flip gravity</span>
+        <span><kbd>CLICK</kbd> break</span>
+        <span><kbd>RIGHT CLICK</kbd> place</span>
+        <span><kbd>1–5</kbd> blocks</span>
+      </div>
+      <button id="playButton" class="play-button">CLICK TO PLAY</button>
+      <p class="footnote">Fall off the edge and the void takes you. Six crystals, one sky — flip carefully.</p>
+    </div>
+  </div>
+
+  <div id="winScreen" class="screen hidden">
+    <div class="end-card win">
+      <div class="eyebrow">EVERY SHARD GATHERED</div>
+      <h2>ISLES MASTERED</h2>
+      <p class="end-line">You walked the meadow and the ceiling of the sky.</p>
+      <div class="stats">
+        <div><span class="stat-label">TIME</span><span class="stat-value" id="winTime">0:00</span></div>
+        <div><span class="stat-label">CRYSTALS</span><span class="stat-value">6 / 6</span></div>
+        <div><span class="stat-label">SCORE</span><span class="stat-value gold" id="winScore">0</span></div>
+      </div>
+      <button id="winRestart" class="play-button">PLAY AGAIN</button>
+    </div>
+  </div>
+
+  <div id="loseScreen" class="screen hidden">
+    <div class="end-card lose">
+      <div class="eyebrow">THE SKY HAS NO FLOOR</div>
+      <h2>LOST TO THE VOID</h2>
+      <p class="end-line" id="loseDetail">You fell past the edge of the isles.</p>
+      <div class="stats">
+        <div><span class="stat-label">CRYSTALS</span><span class="stat-value" id="loseCrystals">0 / 6</span></div>
+        <div><span class="stat-label">TIME</span><span class="stat-value" id="loseTime">0:00</span></div>
+      </div>
+      <button id="loseRestart" class="play-button">RESTART</button>
+    </div>
+  </div>
+</div>
+<!-- Authored in this session. -->
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

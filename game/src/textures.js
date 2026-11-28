@@ -1,6 +1,6 @@
-// Everything the game paints by hand: one 4x4 texture atlas for the blocks and plants, and the soft
-// sprites for sun, clouds, water, motes and the crystal light shafts. Every tile is drawn on a canvas
-// at load time, so the game ships no image files and makes no network request.
+// Everything the game paints by hand: one 4x4 atlas for blocks and plants, and the soft sprites for
+// the sun, clouds, water, light motes, shard beams and flip pads. Every tile is painted into a canvas
+// at load time, so the game ships no image files and fetches nothing over the network.
 import * as THREE from 'three';
 import { makeRng } from './rng.js';
 import { TILE } from './config.js';
@@ -8,30 +8,35 @@ import { TILE } from './config.js';
 const TILE_PX = 64;
 const COLS = 4;
 const ATLAS_PX = TILE_PX * COLS;
+/** A hair of inset, so mipmapping never bleeds a neighbouring tile in at the edges. */
 const INSET = 0.75 / ATLAS_PX;
 
-const clamp255 = (v) => (v < 0 ? 0 : v > 255 ? 255 : v | 0);
+/** A byte of colour, clamped. */
+const byte = (v) => (v < 0 ? 0 : v > 255 ? 255 : v | 0);
+
+/** The atlas offset of a tile's first pixel. */
+function tileOrigin(index) {
+  return { col: index % COLS, row: Math.floor(index / COLS) };
+}
 
 /** Fill tile `index` with a noisy base colour, opaque. */
 function noisyBase(img, index, rgb, variance, rng) {
-  const col = index % COLS;
-  const row = Math.floor(index / COLS);
+  const { col, row } = tileOrigin(index);
   for (let y = 0; y < TILE_PX; y += 1) {
     for (let x = 0; x < TILE_PX; x += 1) {
       const n = (rng() - 0.5) * 2 * variance;
       const at = ((row * TILE_PX + y) * ATLAS_PX + (col * TILE_PX + x)) * 4;
-      img.data[at] = clamp255(rgb[0] + n);
-      img.data[at + 1] = clamp255(rgb[1] + n);
-      img.data[at + 2] = clamp255(rgb[2] + n);
+      img.data[at] = byte(rgb[0] + n);
+      img.data[at + 1] = byte(rgb[1] + n);
+      img.data[at + 2] = byte(rgb[2] + n);
       img.data[at + 3] = 255;
     }
   }
 }
 
-/** Clear one tile to fully transparent. */
+/** Clear one tile to fully transparent, for the plants to be painted over. */
 function clearTile(img, index) {
-  const col = index % COLS;
-  const row = Math.floor(index / COLS);
+  const { col, row } = tileOrigin(index);
   for (let y = 0; y < TILE_PX; y += 1) {
     for (let x = 0; x < TILE_PX; x += 1) {
       const at = ((row * TILE_PX + y) * ATLAS_PX + (col * TILE_PX + x)) * 4;
@@ -57,6 +62,7 @@ function paintAtlas() {
   const stone = [146, 151, 162];
   const sand = [240, 224, 176];
 
+  // The flat bases first, one per tile, then the details are painted over them in canvas space.
   noisyBase(img, TILE.GRASS_TOP, grass, 16, rng);
   noisyBase(img, TILE.GRASS_SIDE, dirt, 15, rng);
   noisyBase(img, TILE.DIRT, dirt, 17, rng);
@@ -76,8 +82,7 @@ function paintAtlas() {
 
   /** Run `draw` clipped to one tile and translated to its top-left corner. */
   const inTile = (index, draw) => {
-    const col = index % COLS;
-    const row = Math.floor(index / COLS);
+    const { col, row } = tileOrigin(index);
     ctx.save();
     ctx.translate(col * TILE_PX, row * TILE_PX);
     ctx.beginPath();
@@ -86,12 +91,13 @@ function paintAtlas() {
     draw(ctx);
     ctx.restore();
   };
+  /** One flat rectangle of colour inside the tile being drawn. */
   const dot = (x, y, w, h, color) => {
     ctx.fillStyle = color;
     ctx.fillRect(x, y, w, h);
   };
 
-  // Meadow grass: bright blades crawling over the speckled base.
+  // Meadow grass from above: bright blades crawling over the speckled base.
   inTile(TILE.GRASS_TOP, () => {
     for (let i = 0; i < 54; i += 1) {
       const x = Math.floor(rng() * 62);
@@ -182,7 +188,7 @@ function paintAtlas() {
     }
     for (let i = 0; i < 8; i += 1) dot(Math.floor(rng() * 58), Math.floor(rng() * 58), 5, 4, 'rgba(30,66,34,0.5)');
   });
-  // Hanging sod: the sky island's walkable ceiling, a cool bright meadow.
+  // Hanging sod: the sky island's walkable ceiling, a cool bright meadow with the odd cyan fleck.
   inTile(TILE.SKYGRASS_BOTTOM, () => {
     for (let i = 0; i < 62; i += 1) {
       const x = Math.floor(rng() * 62);
@@ -224,6 +230,7 @@ function paintAtlas() {
     ctx.fillStyle = 'rgba(240,255,255,0.95)';
     for (let i = 0; i < 8; i += 1) dot(Math.floor(rng() * 62), Math.floor(rng() * 62), 2, 2, '#d6fdff');
   });
+  // Emberstone: glowing cracks, so a lit block reads as lit even in shadow.
   inTile(TILE.EMBER, () => {
     ctx.strokeStyle = 'rgba(255,150,60,0.95)';
     ctx.shadowColor = 'rgba(255,150,70,0.9)';
@@ -270,7 +277,7 @@ function paintAtlas() {
     ctx.arc(32, 22, 5, 0, Math.PI * 2);
     ctx.fill();
   });
-  // Skylark bloom: a blue star flower.
+  // Skylark bloom: a blue star flower on a taller stem.
   inTile(TILE.FLOWER_BLUE, () => {
     dot(31, 32, 2, 32, '#46893c');
     dot(33, 46, 8, 2, '#569c47');
@@ -286,7 +293,7 @@ function paintAtlas() {
     ctx.arc(32, 20, 4, 0, Math.PI * 2);
     ctx.fill();
   });
-  // Reed tuft: a handful of tall blades.
+  // Reed tuft: a handful of tall blades, bent a little differently each time.
   inTile(TILE.TUFT, () => {
     ctx.strokeStyle = '#7cbc4d';
     ctx.lineWidth = 2;
@@ -326,7 +333,7 @@ function radialSprite(size, inner, outer, softness = 0.25) {
   return canvas;
 }
 
-/** A soft vertical shaft of light, brightest at the bottom: the crystal's beam. */
+/** A soft vertical shaft of light, brightest at the base: a shard's beam. */
 function paintBeam() {
   const w = 64;
   const h = 256;
@@ -363,7 +370,7 @@ function paintWater() {
   const rng = makeRng(4242);
   for (let i = 0; i < 28; i += 1) {
     const y0 = rng() * size;
-    ctx.strokeStyle = `rgba(${(190 + rng() * 60) | 0}, ${(240 + rng() * 15) | 0}, 255, ${0.10 + rng() * 0.22})`;
+    ctx.strokeStyle = `rgba(${(190 + rng() * 60) | 0}, ${(240 + rng() * 15) | 0}, 255, ${0.1 + rng() * 0.22})`;
     ctx.lineWidth = 1 + rng() * 2;
     ctx.beginPath();
     for (let x = -8; x <= size + 8; x += 8) {
@@ -376,7 +383,7 @@ function paintWater() {
   return canvas;
 }
 
-/** A soft cloud puff: many blurred blobs inside a 256 square. */
+/** A soft cloud puff: many blurred blobs inside a 256 square, transparent to the edge. */
 function paintCloud() {
   const size = 256;
   const canvas = document.createElement('canvas');
@@ -415,8 +422,68 @@ function paintConfetti() {
 }
 
 /**
+ * A flip pad seen from straight above: a ring around a dark disc, with a chevron pointing the way
+ * gravity will turn. `up` paints the cool cyan version for the sky island's ceiling.
+ */
+function paintPad(up) {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const c = size / 2;
+  const glow = up ? 'rgba(132, 246, 255, ' : 'rgba(255, 196, 110, ';
+  const rim = up ? '#8ff6ff' : '#ffcf87';
+  const inner = up ? '#d9fdff' : '#fff0c6';
+
+  // The soft pool of light the ring sits in.
+  ctx.fillStyle = `${glow}0.30)`;
+  ctx.beginPath();
+  ctx.arc(c, c, 60, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = rim;
+  ctx.beginPath();
+  ctx.arc(c, c, 44, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = `${glow}0.55)`;
+  ctx.beginPath();
+  ctx.arc(c, c, 33, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // A ring of dashes, like the teeth of a key.
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = inner;
+  for (let i = 0; i < 12; i += 1) {
+    const a = (i / 12) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(c + Math.cos(a) * 50, c + Math.sin(a) * 50);
+    ctx.lineTo(c + Math.cos(a) * 56, c + Math.sin(a) * 56);
+    ctx.stroke();
+  }
+
+  // The chevron: an arrow through the disc, pointing gravity's new way.
+  const dir = up ? -1 : 1;
+  ctx.fillStyle = inner;
+  ctx.beginPath();
+  ctx.moveTo(c, c + dir * 22);
+  ctx.lineTo(c - 15, c - dir * 6);
+  ctx.lineTo(c - 6, c - dir * 6);
+  ctx.lineTo(c - 6, c - dir * 22);
+  ctx.lineTo(c + 6, c - dir * 22);
+  ctx.lineTo(c + 6, c - dir * 6);
+  ctx.lineTo(c + 15, c - dir * 6);
+  ctx.closePath();
+  ctx.fill();
+  return canvas;
+}
+
+/**
  * Build the block atlas and the sprites the scene reuses. Returns the atlas texture (with a `uv`
- * function for a tile's four texture coordinates) and a bag of small textures.
+ * function giving a tile's four texture coordinates) and a bag of small textures.
  */
 export function buildTextures() {
   const atlas = new THREE.CanvasTexture(paintAtlas());
@@ -456,6 +523,8 @@ export function buildTextures() {
     cloud: sprite(paintCloud()),
     beam: sprite(paintBeam()),
     confetti: sprite(paintConfetti()),
+    padDown: sprite(paintPad(false)),
+    padUp: sprite(paintPad(true)),
     water,
   };
 }

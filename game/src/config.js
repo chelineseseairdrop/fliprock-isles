@@ -1,29 +1,37 @@
-// Every tuning number of Fliprock Isles in one place: the world's size and its two islands, the block
-// kinds and their tiles, the player's body and speeds, and the palette the interface reuses.
-// A block is one cubic metre; the world is a grid of them, y growing upward.
+// Fliprock Isles' tuning numbers in one place: the world's size and its islands, the block kinds with
+// their atlas tiles, the player's body and speeds, the run's clock, and the palette the interface
+// shares with the world. One block is one cubic metre, and y grows upward.
 
 /** The fixed simulation step, in seconds. */
 export const STEP = 1 / 60;
 
-/** The world grid, in blocks: width (x), height (y), depth (z), and the middle column. */
+/**
+ * The world grid, in blocks: width (x), height (y) and depth (z), the middle column the meadow is
+ * grown around, and the heights that matter — the meadow's floor, the ceiling of its hills, the sky
+ * island's walkable underside, and the lake's waterline.
+ */
 export const WORLD = {
   W: 112,
   H: 96,
   D: 112,
   CX: 56,
   CZ: 56,
-  /** The ground island's ordinary surface height. */
+  /** The meadow's ordinary surface height. */
   GROUND_TOP: 29,
-  /** The sky island's flat walkable underside: the ceiling after a gravity flip. */
+  /** The highest the meadow's own hills reach: a bound for a meadow-only surface scan. */
+  MEADOW_CEILING: 38,
+  /** The sky island's flat walkable underside, which becomes the ceiling after a flip. */
   SKY_BOTTOM: 58,
   /** The lake's water surface. */
   WATER_Y: 25.6,
   LAKE: { x: 42, z: 65, radius: 7 },
 };
 
-/** The chunk footprint each merged mesh covers (the full column height). */
+/** The chunk footprint each merged mesh covers (full column height). */
 export const CHUNK = 16;
 
+// The block kinds. Air is 0 so a cleared voxel is falsy, and the rest follow in the order they are
+// introduced to the player: ground, rock, sand, wood, then the two blocks that light their own way.
 export const AIR = 0;
 export const GRASS = 1;
 export const DIRT = 2;
@@ -39,7 +47,7 @@ export const FLOWER_BLUE = 11;
 export const TUFT = 12;
 export const PLANK = 13;
 
-/** The atlas tiles, in the 4x4 sheet textures.js paints. */
+/** The atlas tiles, laid out on the 4x4 sheet textures.js paints. */
 export const TILE = {
   GRASS_TOP: 0,
   GRASS_SIDE: 1,
@@ -60,8 +68,9 @@ export const TILE = {
 };
 
 /**
- * Each block kind: its name, the tile of each of its three kinds of face (top, bottom, side), whether
- * it is solid ground, whether it is a crossed plant sprite, whether it glows unlit, and its HUD colour.
+ * Each block kind: its name, the tile of each of its three face kinds (top, bottom, side), whether it
+ * is solid ground, whether it is a crossed plant sprite, whether it glows unlit, and its HUD colour.
+ * `loose` marks sand, which falls when nothing holds it up, whichever way gravity points.
  */
 export const BLOCKS = [
   { id: AIR, name: 'Air', solid: false, plant: false, glow: false, tile: null, color: '#000000' },
@@ -95,7 +104,7 @@ export function isGlowing(id) {
   return id !== AIR && BLOCKS[id].glow === true;
 }
 
-/** The blocks the player can place, in hotbar order. */
+/** The blocks the player can place, in hotbar order (keys 1 to 6). */
 export const HOTBAR = [DIRT, STONE, SAND, PLANK, LOG, EMBER];
 
 /** The player: a box 0.6 wide and 1.7 tall, its position at the box's centre. */
@@ -116,21 +125,43 @@ export const PLAYER = {
   rollRate: 6.2,
 };
 
-/** How many sky-crystals the isles hold, and how near one must be to take it. */
+/** How many skyshards the isles hold, and how near one must be to take it. */
 export const CRYSTALS = 6;
 export const PICKUP_RADIUS = 2.05;
 
-/** Gravity's two states, as the player sees them. */
+/** Gravity's two states, as the player feels them. */
 export const GRAVITY_DOWN = 1;
 export const GRAVITY_UP = -1;
 
-/** The run's clock, score and the shared UI palette. */
+/**
+ * The flip pads: ember rings hammered into the meadow and cyan rings set into the sky island's
+ * ceiling. Stand on one and gravity turns over, so the twist can be played without the keyboard.
+ */
+export const PAD = {
+  /** How near the middle of a pad the player has to stand, in blocks. */
+  radius: 1.15,
+  /** Seconds before the same pad may fire again. */
+  cooldown: 1.1,
+  /** Seconds after a flip during which no pad fires, so the launch cannot bounce. */
+  settle: 0.55,
+};
+
+/** The run: its clock, its score, and the shared UI palette. */
+export const RUN = {
+  /** Seconds a run may last before the sky closes it. */
+  timeLimit: 300,
+  /** Seconds left when the clock starts to shout. */
+  warnAt: 30,
+};
+
 export const SCORE = { perCrystal: 500, timeBonusCap: 1200, timePenaltyPerSecond: 2, flipBonus: 25 };
+
 export const PALETTE = {
   gold: '#ffd479',
   cyan: '#7df4ff',
   ink: '#081018',
 };
+
 export const SEED = 1337;
 
 // Authored in this session.

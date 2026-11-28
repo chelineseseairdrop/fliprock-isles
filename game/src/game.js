@@ -1,16 +1,20 @@
 // The game itself: builds the scene, owns the run's state machine, and turns input into walking,
-// breaking, placing, gravity flips and crystal pickups. It also draws the crystals and the block
-// highlight, and drives the slow camera orbits behind the title and end screens.
+// breaking, placing, gravity flips and shard pickups. It also draws the shards, the flip pads and the
+// block highlight, and drives the slow camera orbits behind the title and end screens.
 import * as THREE from 'three';
 import {
   BLOCKS,
   CRYSTALS,
+  GRAVITY_DOWN,
   GRAVITY_UP,
   HOTBAR,
+  PAD,
   PICKUP_RADIUS,
   PLAYER,
+  RUN,
   SCORE,
   SEED,
+  SAND,
   WORLD,
 } from './config.js';
 import { World } from './world.js';
@@ -21,10 +25,13 @@ import { Input } from './input.js';
 import { Hud } from './hud.js';
 import { Sfx } from './audio.js';
 
+// The title camera sits south-east of the isles — the sun's side, so the meadow is lit rather than a
+// silhouette — and low enough that the cloud sea shows under the island and the sky island hangs in
+// the top of the frame.
 const TITLE_CAMERA = {
-  center: new THREE.Vector3(WORLD.CX + 4, 45, WORLD.CZ - 2),
-  radius: 58,
-  height: 22,
+  center: new THREE.Vector3(WORLD.CX + 3, 40, WORLD.CZ - 2),
+  radius: 86,
+  height: 4,
   speed: 0.075,
 };
 
@@ -40,12 +47,15 @@ export class Game {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.12;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    // Nothing in the world moves on its own, so the shadow map is redrawn only after an edit.
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(74, 16 / 9, 0.08, 780);
@@ -63,9 +73,14 @@ export class Game {
     this.scene.add(this.crystalGroup);
     this.crystalViews = [];
 
+    this.padGroup = new THREE.Group();
+    this.padGroup.name = 'flip-pads';
+    this.scene.add(this.padGroup);
+    this.padViews = [];
+
     this.highlight = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.BoxGeometry(1.006, 1.006, 1.006)),
-      new THREE.LineBasicMaterial({ color: '#ffe6a6', transparent: true, opacity: 0.85, depthTest: true }),
+      new THREE.LineBasicMaterial({ color: '#ffe6a6', transparent: true, opacity: 0.9 }),
     );
     this.highlight.visible = false;
     this.scene.add(this.highlight);
@@ -75,23 +90,28 @@ export class Game {
     this.clock = 0;
     this.score = 0;
     this.taken = 0;
+    this.flipCount = 0;
+    this.timeBonus = 0;
     this.selected = 0;
     this.breakCooldown = 0;
     this.placeCooldown = 0;
-    this.flipCount = 0;
+    this.padCooldown = 0;
     this.fovTarget = 74;
     this.cinematic = { angle: 0 };
     this.aimed = null;
-    this.lastCrystalGlint = 0;
+    this.glintTimer = 0;
+    this.landFlash = 0;
+    this.tickTimer = 0;
 
     this.input = new Input(canvas, {
       onLockChange: (locked) => this.lockedChange(locked),
-      onPause: () => this.hud.toast('Paused — click the world to keep playing', 2600),
+      onPause: () => this.hud.toast('Paused — click the world to keep playing', 2400),
     });
 
     this.player.reset(0, 0, 0, 0, 0);
     this.spawnPlayer();
     this.buildCrystals();
+    this.buildPads();
     this.resize(window.innerWidth, window.innerHeight);
 
     const play = document.getElementById('playButton');
@@ -108,18 +128,16 @@ export class Game {
 
   /** Where a new run begins: the meadow's south side, looking north at the hanging island. */
   spawnPlayer() {
-    const x = WORLD.CX + 1;
-    const z = WORLD.CZ + 15;
-    const top = this.world.surfaceY(x, z);
+    const x = WORLD.CX + 3;
+    const z = WORLD.CZ + 14;
+    const top = this.world.meadowTop(x, z);
     const y = (top < 0 ? WORLD.GROUND_TOP : top) + 1 + PLAYER.halfHeight + 0.02;
-    this.player.reset(x + 0.5, y, z + 0.5, 0.18, 0.06);
+    this.player.reset(x + 0.5, y, z + 0.5, 0.12, 0.02);
   }
 
-  /** Build one view per crystal: a faceted shard, a soft halo, a light shaft and maybe a point light. */
+  /** Build one view per shard: a faceted crystal, a soft halo, a light shaft and maybe a point light. */
   buildCrystals() {
-    for (const child of [...this.crystalGroup.children]) {
-      this.crystalGroup.remove(child);
-    }
+    for (const child of [...this.crystalGroup.children]) this.crystalGroup.remove(child);
     this.crystalViews = [];
     for (const crystal of this.world.crystals) {
       const group = new THREE.Group();
@@ -127,45 +145,45 @@ export class Game {
       const shard = new THREE.Mesh(
         CRYSTAL_GEOMETRY,
         new THREE.MeshStandardMaterial({
-          color: '#a9f8ff',
-          emissive: '#30c9e6',
-          emissiveIntensity: 1.5,
-          metalness: 0.15,
-          roughness: 0.18,
+          color: '#b6f8ff',
+          emissive: '#38d3ee',
+          emissiveIntensity: 0.5,
+          metalness: 0.1,
+          roughness: 0.2,
           transparent: true,
-          opacity: 0.94,
+          opacity: 0.95,
         }),
       );
-      shard.scale.set(0.78, 1.85, 0.78);
-      shard.castShadow = false;
+      shard.scale.set(0.8, 1.9, 0.8);
       group.add(shard);
 
       const halo = new THREE.Sprite(new THREE.SpriteMaterial({
         map: this.textures.glow,
-        color: '#9ef6ff',
+        color: '#a8f7ff',
         transparent: true,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
-        opacity: 0.9,
+        opacity: 0.18,
       }));
-      halo.scale.setScalar(3.6);
+      halo.scale.setScalar(2.5);
       group.add(halo);
 
+      // The shaft of light hangs from a sky shard and stands up from a meadow one.
       const beam = new THREE.Sprite(new THREE.SpriteMaterial({
         map: this.textures.beam,
-        color: crystal.sky ? '#a6f4ff' : '#d8f9ff',
+        color: crystal.sky ? '#b4f6ff' : '#dcfaff',
         transparent: true,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
-        opacity: 0.26,
+        opacity: 0.14,
       }));
       beam.center.set(0.5, crystal.sky ? 1 : 0);
-      beam.scale.set(1.5, crystal.sky ? 9 : 16, 1);
+      beam.scale.set(1.6, crystal.sky ? 9 : 15, 1);
       group.add(beam);
       this.particles.addBeam(beam);
 
       if (!crystal.sky) {
-        const light = new THREE.PointLight('#7fe9ff', 9, 15, 2);
+        const light = new THREE.PointLight('#86edff', 4.5, 14, 2);
         light.position.set(0, 0.4, 0);
         group.add(light);
       }
@@ -174,27 +192,58 @@ export class Game {
     }
   }
 
-  /** Rebuild the isles, the crystals and the player from the seed: a completely fresh run. */
-  rebuild() {
+  /** Build one painted ring per flip pad, lying flat on whichever floor it belongs to. */
+  buildPads() {
+    for (const child of [...this.padGroup.children]) this.padGroup.remove(child);
+    this.padViews = [];
+    const geometry = new THREE.PlaneGeometry(2.9, 2.9);
+    for (const pad of this.world.pads) {
+      const up = pad.floor === 'sky';
+      const material = new THREE.MeshBasicMaterial({
+        map: up ? this.textures.padUp : this.textures.padDown,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+      });
+      const ring = new THREE.Mesh(geometry, material);
+      // A sky pad is painted on the island's underside, so it faces down.
+      ring.rotation.x = up ? Math.PI / 2 : -Math.PI / 2;
+      ring.position.set(pad.x, pad.y + (up ? -0.04 : 0.04), pad.z);
+      this.padGroup.add(ring);
+      this.padViews.push({ pad, ring, up, phase: pad.x * 0.6 + pad.z * 0.4 });
+    }
+  }
+
+  /** Throw away the shard views' materials before they are rebuilt. */
+  disposeCrystals() {
     for (const view of this.crystalViews) {
       for (const child of view.group.children) {
         if (child.material !== undefined && child.material !== null) child.material.dispose();
       }
     }
-    this.parts = undefined;
-    this.scene.remove(this.world.group);
-    for (const { group } of this.world.chunks.values()) {
-      group.traverse((node) => {
-        if (node.isMesh) node.geometry.dispose();
-      });
-    }
-    this.world.solidMaterial.dispose();
-    this.world.glowMaterial.dispose();
-    this.world.plantMaterial.dispose();
+    for (const child of [...this.crystalGroup.children]) this.crystalGroup.remove(child);
+    this.crystalViews = [];
+  }
+
+  /** Throw away the pad ring materials before they are rebuilt. */
+  disposePads() {
+    for (const view of this.padViews) view.ring.material.dispose();
+    for (const child of [...this.padGroup.children]) this.padGroup.remove(child);
+    this.padViews = [];
+  }
+
+  /** Rebuild the isles, the shards, the pads and the player from the seed: a fresh run. */
+  rebuild() {
+    this.disposeCrystals();
+    this.disposePads();
+    this.world.dispose();
     this.world = new World(this.scene, this.textures, SEED);
     this.player.world = this.world;
     this.spawnPlayer();
     this.buildCrystals();
+    this.buildPads();
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   /** The run's counters back to zero; the isles are rebuilt so every pedestal is whole again. */
@@ -204,8 +253,9 @@ export class Game {
     this.hud.setSelected(this.selected);
     this.hud.setGravity(this.player.gravity);
     this.hud.setCrystals(0, CRYSTALS);
-    this.hud.setTimer(0);
-    this.hud.setObjective(`Recover the six skyshards — ${CRYSTALS} of them are out there.`);
+    this.hud.setScore(0);
+    this.hud.setTimer(0, RUN.timeLimit);
+    this.hud.setObjective(`Find all ${CRYSTALS} skyshards — three in the meadow, three under the sky island.`);
     this.particles.clear();
   }
 
@@ -218,11 +268,17 @@ export class Game {
     this.score = 0;
     this.taken = 0;
     this.flipCount = 0;
+    this.timeBonus = 0;
     this.breakCooldown = 0;
     this.placeCooldown = 0;
+    this.padCooldown = 0;
+    this.tickTimer = 0;
+    this.fovTarget = 74;
+    this.camera.fov = 74;
+    this.camera.updateProjectionMatrix();
     this.player.land();
     this.beginRun();
-    this.hud.toast('Walk with WASD · flip gravity with F', 2600);
+    this.hud.toast('WASD to walk · G to flip gravity · step on an ember pad', 2900);
     this.input.requestLock();
     this.sfx.play('ui');
   }
@@ -250,16 +306,16 @@ export class Game {
     const center = TITLE_CAMERA.center;
     this.camera.position.set(
       center.x + Math.cos(angle) * TITLE_CAMERA.radius,
-      center.y + TITLE_CAMERA.height + Math.sin(this.clock * 0.25) * 2.4,
+      center.y + TITLE_CAMERA.height + Math.sin(this.clock * 0.25) * 2.2,
       center.z + Math.sin(angle) * TITLE_CAMERA.radius,
     );
-    this.camera.lookAt(center.x, center.y - 2, center.z);
-    this.camera.fov = 58;
+    this.camera.lookAt(center.x, center.y - 7, center.z);
+    this.camera.fov = 56;
     this.camera.updateProjectionMatrix();
     if (dt > 0) this.cinematic.angle += dt * TITLE_CAMERA.speed;
   }
 
-  /** Free the pointer when the player leaves, and pause the clock while it is loose. */
+  /** Free the pointer when the player leaves, and let go of every held key with it. */
   lockedChange(locked) {
     if (this.state !== 'play') {
       this.hud.showPointerHint(false);
@@ -271,12 +327,12 @@ export class Game {
 
   toggleMute() {
     const on = this.sfx.toggle();
-    this.hud.toast(on ? 'Sound on' : 'Sound off', 1500);
+    this.hud.toast(on ? 'Sound on' : 'Sound off', 1400);
     const button = document.getElementById('muteButton');
     if (button !== null) button.classList.toggle('muted', !on);
   }
 
-  /** Count one collected crystal, and finish the run when the last one is taken. */
+  /** Count one collected shard, and finish the run when the last one is taken. */
   collect(crystal) {
     crystal.taken = true;
     this.taken += 1;
@@ -284,14 +340,19 @@ export class Game {
     const view = this.crystalViews.find((v) => v.crystal === crystal);
     if (view !== undefined) view.group.visible = false;
     this.particles.crystalBurst(crystal.x, crystal.y, crystal.z);
-    this.particles.confettiTrickle(this.player.position, 0.4);
     this.hud.setCrystals(this.taken, CRYSTALS);
+    this.hud.setScore(this.score);
     this.sfx.play('pickup');
     const left = CRYSTALS - this.taken;
     if (left > 0) {
-      this.hud.toast(`Skyshard ${this.taken}/${CRYSTALS} — ${left} to go`, 1800);
+      const where = crystal.sky ? 'under the sky island' : 'in the meadow';
+      this.hud.toast(`Skyshard ${this.taken}/${CRYSTALS} — ${left} left, ${where}`, 2000);
+      this.hud.setObjective(left === 1
+        ? 'One shard left. The last one tells you which sky to search.'
+        : `${left} skyshards still hidden — flip gravity and search the other island.`);
+    } else {
+      this.win();
     }
-    if (this.taken >= CRYSTALS) this.win();
   }
 
   /** Finish the run: freeze the clock, score the time bonus and pull back for the card. */
@@ -300,20 +361,16 @@ export class Game {
     const seconds = this.time;
     const bonus = Math.max(0, Math.round(SCORE.timeBonusCap - seconds * SCORE.timePenaltyPerSecond));
     this.score += bonus;
-    this.resetFlips = this.flipCount;
     this.timeBonus = bonus;
     this.input.exitLock();
     this.hud.showHud(false);
     this.hud.showScreen(null);
     this.highlight.visible = false;
     this.hud.showWin({ time: seconds, score: this.score, crystals: this.taken, total: CRYSTALS });
-    const card = document.getElementById('screen-win');
-    if (card !== null) {
-      const bonusEl = document.getElementById('winBonus');
-      if (bonusEl !== null) bonusEl.textContent = `+${bonus} time bonus`;
-      const flipsEl = document.getElementById('winFlips');
-      if (flipsEl !== null) flipsEl.textContent = String(this.flipCount);
-    }
+    const bonusEl = document.getElementById('winBonus');
+    if (bonusEl !== null) bonusEl.textContent = `+${bonus.toLocaleString('en-US')} time bonus`;
+    const flipsEl = document.getElementById('winFlips');
+    if (flipsEl !== null) flipsEl.textContent = String(this.flipCount);
     this.cinematic.angle = this.player.yaw + Math.PI;
     this.particles.celebrate(this.camera.position.clone());
     this.sfx.play('win');
@@ -327,24 +384,19 @@ export class Game {
     this.hud.showHud(false);
     this.hud.showScreen(null);
     this.highlight.visible = false;
-    this.hud.showLose({
-      reason,
-      crystals: this.taken,
-      total: CRYSTALS,
-      time: this.time,
-    });
+    this.hud.showLose({ reason, crystals: this.taken, total: CRYSTALS, time: this.time });
     this.sfx.play('lose');
     this.cinematic.angle = this.player.yaw + Math.PI;
   }
 
   /** Break the block under the crosshair, if one is in reach. */
   breakBlock() {
+    if (this.breakCooldown > 0) return false;
     const hit = this.player.raycast();
     if (hit === null) return false;
-    if (this.breakCooldown > 0) return false;
-    this.breakCooldown = 0.16;
     const id = this.world.get(hit.x, hit.y, hit.z);
     if (id === 0) return false;
+    this.breakCooldown = 0.17;
     this.world.set(hit.x, hit.y, hit.z, 0);
     this.particles.blockBurst(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5, BLOCKS[id].color);
     this.sfx.play('break');
@@ -353,37 +405,52 @@ export class Game {
 
   /** Place the selected block against the face in view. */
   placeBlock() {
+    if (this.placeCooldown > 0) return false;
     const hit = this.player.raycast();
     if (hit === null) return false;
-    if (this.placeCooldown > 0) return false;
-    this.placeCooldown = 0.16;
     const x = hit.x + hit.nx;
     const y = hit.y + hit.ny;
     const z = hit.z + hit.nz;
     if (!this.world.inBounds(x, y, z) || this.world.get(x, y, z) !== 0) return false;
-    // Never wall yourself in: the block must stay out of the player's box.
-    const body = this.player;
-    const overlapsX = Math.abs(body.position.x - (x + 0.5)) < PLAYER.halfWidth + 0.5;
-    const overlapsY = Math.abs(body.position.y - (y + 0.5)) < PLAYER.halfHeight + 0.5;
-    const overlapsZ = Math.abs(body.position.z - (z + 0.5)) < PLAYER.halfWidth + 0.5;
+    // Never wall yourself in: the new block has to stay out of the player's own box.
+    const body = this.player.position;
+    const overlapsX = Math.abs(body.x - (x + 0.5)) < PLAYER.halfWidth + 0.5;
+    const overlapsY = Math.abs(body.y - (y + 0.5)) < PLAYER.halfHeight + 0.5;
+    const overlapsZ = Math.abs(body.z - (z + 0.5)) < PLAYER.halfWidth + 0.5;
     if (overlapsX && overlapsY && overlapsZ) return false;
     const id = HOTBAR[this.selected];
-    this.world.set(x, y, z, id, id === 4);
-    this.particles.placePuff(x + 0.5, y + 0.5, z + 0.5);
+    this.placeCooldown = 0.17;
+    this.world.set(x, y, z, id, id === SAND);
+    this.particles.placePuff(x + 0.5, y + 0.5, z + 0.5, 7);
     this.sfx.play('place');
     return true;
   }
 
-  /** Turn gravity over: the launch, the camera roll and the ring of sparks all start here. */
-  flip() {
-    this.player.flip();
+  /**
+   * Turn gravity over: the launch, the camera roll and the ring of sparks all start here. `source`
+   * says what asked for it, so a pad can use its own sound and a gentler launch.
+   */
+  flip(source = 'key') {
+    this.player.flip(source === 'pad' ? 2.6 : 3.4);
     this.flipCount += 1;
     this.score += SCORE.flipBonus;
-    this.particles.flipBurst(this.player.position.x, this.player.position.y, this.player.position.z, this.player.gravity);
-    this.sfx.play('flip');
+    this.hud.setScore(this.score);
+    this.particles.flipBurst(
+      this.player.position.x,
+      this.player.position.y,
+      this.player.position.z,
+      this.player.gravity,
+    );
+    this.sfx.play(source === 'pad' ? 'pad' : 'flip');
     this.hud.setGravity(this.player.gravity);
     this.fovTarget = this.player.gravity === GRAVITY_UP ? 84 : 74;
-    this.hud.toast(this.player.gravity === GRAVITY_UP ? 'Gravity up — the sky island is your floor now' : 'Gravity down — back to the meadow', 1900);
+    this.padCooldown = PAD.cooldown;
+    this.hud.toast(
+      this.player.gravity === GRAVITY_UP
+        ? 'Gravity up — the sky island is your floor now'
+        : 'Gravity down — back to the meadow',
+      1900,
+    );
   }
 
   /** Select a hotbar slot; wheel steps of ±1000 move one slot at a time. */
@@ -395,14 +462,12 @@ export class Game {
       this.selected = steps % count;
     }
     this.hud.setSelected(this.selected);
-    const name = BLOCKS[HOTBAR[this.selected]].name;
-    this.hud.toast(name, 900);
+    this.hud.toast(BLOCKS[HOTBAR[this.selected]].name, 850);
   }
 
   /** One frame: simulation and camera. `dt` is already clamped by the caller. */
   frame(dt) {
     this.clock += dt;
-    this.time += dt;
     this.env.update(dt, this.clock);
     this.particles.gravitySign = this.player.gravity;
 
@@ -412,21 +477,38 @@ export class Game {
       if (look.x !== 0 || look.y !== 0) this.player.look(look.x, look.y);
       const select = this.input.takeSelect();
       if (select !== 0) this.selectSlot(select);
-      if (actions.flip) this.flip();
+      if (actions.flip) this.flip('key');
       if (actions.mute) this.toggleMute();
-      if (this.input.locked) {
+      // The run's own clock only advances while the pointer is captured, so a paused tab is safe.
+      const running = this.input.locked;
+      if (running) {
+        this.time += dt;
         this.player.step(dt, this.input.move());
         this.breakCooldown -= dt;
         this.placeCooldown -= dt;
+        this.padCooldown -= dt;
         if (actions.break) this.breakBlock();
         if (actions.place) this.placeBlock();
-      } else {
-        this.player.updateCamera(dt);
+        if (this.player.landed > 0.55 && this.landFlash <= 0) {
+          this.landFlash = 0.4;
+          this.particles.placePuff(
+            this.player.position.x,
+            this.player.position.y - this.player.gravity * 0.8,
+            this.player.position.z,
+            5,
+          );
+          this.sfx.play('land');
+        }
+        this.checkPads();
+        this.checkClock(dt);
+        this.checkPickups();
+        this.checkBounds();
+        this.hud.setTimer(this.time, RUN.timeLimit);
+        this.hud.setScore(this.score);
       }
+      this.landFlash -= dt;
+      this.player.updateCamera(dt);
       this.world.tickLoose(dt, this.player.gravity);
-      this.checkPickups(dt);
-      this.checkBounds();
-      this.hud.setTimer(this.time);
       this.hud.setCompass(this.player.yaw);
       this.hud.setGravity(this.player.gravity);
       this.updateAim();
@@ -437,11 +519,15 @@ export class Game {
     } else {
       // Behind the win and lose cards the camera drifts, so the isles stay in view.
       this.cinematic.angle += dt * 0.06;
-      const center = new THREE.Vector3(this.player.position.x, this.player.position.y + 2, this.player.position.z);
+      const center = new THREE.Vector3(
+        this.player.position.x,
+        this.player.position.y + 2,
+        this.player.position.z,
+      );
       this.camera.position.set(
-        center.x + Math.cos(this.cinematic.angle) * 18,
-        center.y + 7 + Math.sin(this.clock * 0.4) * 1.2,
-        center.z + Math.sin(this.cinematic.angle) * 18,
+        center.x + Math.cos(this.cinematic.angle) * 17,
+        center.y + 7 + Math.sin(this.clock * 0.4) * 1.1,
+        center.z + Math.sin(this.cinematic.angle) * 17,
       );
       this.camera.lookAt(center);
       this.camera.rotation.z = 0;
@@ -450,10 +536,44 @@ export class Game {
       if (this.state === 'win') this.particles.confettiTrickle(this.camera.position, dt);
     }
 
-    this.world.rebuildDirty();
+    if (this.world.rebuildDirty()) this.renderer.shadowMap.needsUpdate = true;
     this.particles.update(dt, this.clock);
     this.animateCrystals(dt);
+    this.animatePads();
     this.hud.tick(dt);
+  }
+
+  /** Fire a pad if the player is standing on one that matches the way gravity already points. */
+  checkPads() {
+    if (this.padCooldown > 0 || !this.player.grounded) return;
+    const feet = this.player.feetY();
+    for (const pad of this.world.pads) {
+      const wantsUp = pad.floor === 'sky';
+      if ((wantsUp ? GRAVITY_UP : GRAVITY_DOWN) !== this.player.gravity) continue;
+      if (Math.abs(feet - pad.y) > 0.45) continue;
+      const dx = pad.x - this.player.position.x;
+      const dz = pad.z - this.player.position.z;
+      if (dx * dx + dz * dz > PAD.radius * PAD.radius) continue;
+      this.particles.padBurst(pad.x, pad.y, pad.z, wantsUp);
+      this.flip('pad');
+      return;
+    }
+  }
+
+  /** The run's clock: it counts up, and the sky closes the run when the limit is spent. */
+  checkClock(dt) {
+    const left = RUN.timeLimit - this.time;
+    if (left <= 0) {
+      this.lose('The sky closed over the isles, and the six shards stayed where they were.');
+      return;
+    }
+    if (left <= RUN.warnAt) {
+      this.tickTimer += dt;
+      if (this.tickTimer >= 1) {
+        this.tickTimer = 0;
+        this.sfx.play('tick');
+      }
+    }
   }
 
   /** Bob and spin the shards, pulse their halos, and let the free ones glint now and then. */
@@ -464,23 +584,32 @@ export class Game {
       view.group.position.y = view.baseY + Math.sin(t) * 0.16;
       view.shard.rotation.y += dt * 0.85;
       view.shard.rotation.x = Math.sin(t * 0.6) * 0.12;
-      view.halo.scale.setScalar(3.4 + Math.sin(t * 1.7) * 0.3);
-      view.beam.material.opacity = 0.2 + 0.1 * Math.sin(t * 1.9);
+      view.halo.scale.setScalar(2.8 + Math.sin(t * 1.7) * 0.22);
+      view.beam.material.opacity = 0.12 + 0.06 * Math.sin(t * 1.9);
     }
-    if (this.state === 'play') {
-      this.lastCrystalGlint += dt;
-      if (this.lastCrystalGlint > 0.09) {
-        this.lastCrystalGlint = 0;
-        for (const view of this.crystalViews) {
-          if (view.crystal.taken) continue;
-          if (this.camera.position.distanceTo(view.group.position) > 46) continue;
-          this.particles.crystalIdle(view.crystal.x, view.crystal.y, view.crystal.z);
-        }
-      }
+    if (this.state !== 'play') return;
+    this.glintTimer += dt;
+    if (this.glintTimer < 0.12) return;
+    this.glintTimer = 0;
+    for (const view of this.crystalViews) {
+      if (view.crystal.taken) continue;
+      // Only shards the camera could actually see get the idle sparkle.
+      if (this.camera.position.distanceTo(view.group.position) > 48) continue;
+      this.particles.crystalIdle(view.crystal.x, view.crystal.y, view.crystal.z);
     }
   }
 
-  /** Take every crystal the player is close enough to touch. */
+  /** Let each pad breathe, so it reads as a live thing on the ground. */
+  animatePads() {
+    for (const view of this.padViews) {
+      const t = this.clock * 1.9 + view.phase;
+      view.ring.material.opacity = 0.74 + 0.2 * (0.5 + 0.5 * Math.sin(t));
+      const scale = 1 + 0.02 * Math.sin(t * 1.3);
+      view.ring.scale.set(scale, scale, 1);
+    }
+  }
+
+  /** Take every shard the player is close enough to touch. */
   checkPickups() {
     for (const crystal of this.world.crystals) {
       if (crystal.taken) continue;

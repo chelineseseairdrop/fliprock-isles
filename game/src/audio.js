@@ -1,7 +1,6 @@
 // Sound, made from nothing: every effect is a short burst of oscillators and filtered noise built in
 // the browser's Web Audio API, so the game ships no audio files. The context is only created after the
-// player's first click, and anything that fails here fails silently.
-
+// player's first click, and anything that fails here fails silently rather than interrupting a run.
 const NOISE_SECONDS = 0.5;
 
 export class Sfx {
@@ -24,7 +23,7 @@ export class Sfx {
     try {
       this.context = new Ctor();
       this.master = this.context.createGain();
-      this.master.gain.value = this.volume;
+      this.master.gain.value = this.enabled ? this.volume : 0.0001;
       this.master.connect(this.context.destination);
       this.noise = this.makeNoise();
     } catch {
@@ -32,7 +31,7 @@ export class Sfx {
     }
   }
 
-  /** A one second buffer of white noise, reused by every noisy effect. */
+  /** A half second buffer of white noise, reused by every noisy effect. */
   makeNoise() {
     const length = Math.floor(this.context.sampleRate * NOISE_SECONDS);
     const buffer = this.context.createBuffer(1, length, this.context.sampleRate);
@@ -100,6 +99,10 @@ export class Sfx {
         this.tone({ type: 'sine', from: 310, to: 660, duration: 0.36, gain: 0.12, delay: 0.05 });
         this.burst({ duration: 0.42, gain: 0.16, freq: 400, sweepTo: 2600, type: 'bandpass', q: 0.8 });
         break;
+      case 'pad':
+        this.tone({ type: 'triangle', from: 300, to: 900, duration: 0.26, gain: 0.13 });
+        this.tone({ type: 'sine', from: 150, to: 450, duration: 0.34, gain: 0.09, delay: 0.04 });
+        break;
       case 'pickup':
         this.tone({ type: 'sine', from: 880, to: 880, duration: 0.1, gain: 0.14 });
         this.tone({ type: 'sine', from: 1320, to: 1320, duration: 0.16, gain: 0.1, delay: 0.06 });
@@ -107,6 +110,12 @@ export class Sfx {
         break;
       case 'jump':
         this.tone({ type: 'triangle', from: 260, to: 380, duration: 0.1, gain: 0.06 });
+        break;
+      case 'land':
+        this.burst({ duration: 0.12, gain: 0.1, freq: 520, sweepTo: 180 });
+        break;
+      case 'tick':
+        this.tone({ type: 'square', from: 1180, to: 1180, duration: 0.04, gain: 0.05 });
         break;
       case 'win':
         [523, 659, 784, 1046].forEach((freq, i) => {

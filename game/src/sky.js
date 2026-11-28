@@ -1,11 +1,12 @@
-// The stage around the isles: a bright painted sky dome with a warm sun, drifting clouds, a far cloud
-// sea below the islands, fog into the blue distance and the meadow's little lake. It also owns the
-// lighting: one warm shadow-casting sun, a cool sky fill, and a cool bounce from below so the sky
-// island's ceiling — the floor after a flip — never reads as a black slab.
+// The stage around the isles: a painted sky dome with a warm sun and its bloom, three layers of cloud
+// (high sheets, a horizon band, and the cloud sea far below), fog into the blue distance and the
+// meadow's little lake. It also owns the lighting: one warm shadow-casting sun, a cool sky fill, a rim
+// light, and a cool bounce from below so the sky island's ceiling — the floor after a flip — never
+// reads as a black slab.
 import * as THREE from 'three';
 import { WORLD } from './config.js';
 
-export const SUN_DIRECTION = new THREE.Vector3(0.46, 0.63, 0.62).normalize();
+export const SUN_DIRECTION = new THREE.Vector3(0.44, 0.66, 0.6).normalize();
 
 const DOME_VERTEX = `
   varying vec3 vDir;
@@ -27,41 +28,50 @@ const DOME_FRAGMENT = `
 
   void main() {
     float h = vDir.y;
-    vec3 sky = mix(horizonColor, midColor, smoothstep(-0.02, 0.30, h));
-    sky = mix(sky, topColor, smoothstep(0.26, 0.92, h));
-    vec3 below = mix(lowColor, abyssColor, smoothstep(0.0, -0.5, h));
-    vec3 color = mix(below, sky, smoothstep(-0.055, 0.045, h));
+    vec3 sky = mix(horizonColor, midColor, smoothstep(-0.03, 0.34, h));
+    sky = mix(sky, topColor, smoothstep(0.30, 0.95, h));
+    vec3 below = mix(lowColor, abyssColor, smoothstep(0.0, -0.55, h));
+    vec3 color = mix(below, sky, smoothstep(-0.06, 0.05, h));
 
+    // The sun: a small core, a wide bloom and a soft sky-wide scatter.
     float sun = max(dot(normalize(vDir), normalize(sunDir)), 0.0);
-    color += sunColor * pow(sun, 1400.0) * 2.2;
-    color += sunColor * pow(sun, 26.0) * 0.34;
-    color += sunColor * pow(sun, 5.0) * 0.10;
-    // A bright haze band right at the horizon, where the two islands meet the sky.
-    color += vec3(0.14, 0.12, 0.06) * pow(1.0 - abs(h), 12.0);
-    // A faint cool lift far below, so the cloud sea has something to sit in.
-    color += vec3(0.05, 0.10, 0.16) * smoothstep(0.02, -0.45, h);
+    color += sunColor * pow(sun, 2200.0) * 2.4;
+    color += sunColor * pow(sun, 40.0) * 0.30;
+    color += sunColor * pow(sun, 6.0) * 0.07;
+    // A thin pale haze right at the horizon, where the isles meet the sky.
+    color += vec3(0.10, 0.10, 0.08) * pow(1.0 - abs(h), 16.0);
+    // A cool lift far below, so the cloud sea has something to sit in.
+    color += vec3(0.04, 0.09, 0.15) * smoothstep(0.04, -0.5, h);
 
     gl_FragColor = vec4(color, 1.0);
   }
 `;
 
+/** A small deterministic generator for the cloud layout, independent of the terrain's seed. */
+function cloudRand(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state ^ (state >>> 11), 2654435761) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+
 export class Environment {
   constructor(scene, textures) {
     this.scene = scene;
-    this.textures = textures;
     this.time = 0;
 
-    scene.fog = new THREE.Fog(0xcfe6f7, 126, 340);
+    scene.fog = new THREE.Fog(0xd6ecfb, 155, 405);
 
-    // ---- sky dome
+    // ---- the sky dome: one back-faced sphere, shaded entirely in its fragment shader
     this.domeMaterial = new THREE.ShaderMaterial({
       uniforms: {
-        topColor: { value: new THREE.Color('#3f8ede') },
-        midColor: { value: new THREE.Color('#a8d8f6') },
-        horizonColor: { value: new THREE.Color('#ffeacd') },
-        lowColor: { value: new THREE.Color('#dcefff') },
-        abyssColor: { value: new THREE.Color('#7ea8d8') },
-        sunColor: { value: new THREE.Color('#fff6d6') },
+        topColor: { value: new THREE.Color('#2f7fd2') },
+        midColor: { value: new THREE.Color('#8fd1f6') },
+        horizonColor: { value: new THREE.Color('#f8f2e2') },
+        lowColor: { value: new THREE.Color('#e6f4ff') },
+        abyssColor: { value: new THREE.Color('#86abd6') },
+        sunColor: { value: new THREE.Color('#fff6d8') },
         sunDir: { value: SUN_DIRECTION.clone() },
       },
       vertexShader: DOME_VERTEX,
@@ -70,89 +80,138 @@ export class Environment {
       depthWrite: false,
       fog: false,
     });
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(480, 48, 32), this.domeMaterial);
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(460, 40, 26), this.domeMaterial);
     dome.frustumCulled = false;
     scene.add(dome);
 
-    // ---- the sun itself: a soft disc far along the light direction
-    const sun = new THREE.Sprite(new THREE.SpriteMaterial({
+    // ---- the sun: a soft core, its wide bloom, and a warm sheet of air under both
+    this.sunGroup = new THREE.Group();
+    this.sunGroup.name = 'sun';
+    scene.add(this.sunGroup);
+    const sunCore = new THREE.Sprite(new THREE.SpriteMaterial({
       map: textures.sun,
       color: '#fff8dc',
       transparent: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       fog: false,
+      opacity: 0.82,
     }));
-    sun.position.copy(SUN_DIRECTION).multiplyScalar(430);
-    sun.scale.setScalar(168);
-    scene.add(sun);
+    sunCore.scale.setScalar(128);
+    this.sunGroup.add(sunCore);
+    const sunBloom = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: textures.glow,
+      color: '#ffdca8',
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+      opacity: 0.16,
+    }));
+    sunBloom.scale.setScalar(360);
+    this.sunGroup.add(sunBloom);
+    this.sunGroup.position.copy(SUN_DIRECTION).multiplyScalar(420);
 
     // ---- lights: a bright sky fill, one warm key with shadows, a cool rim and a bounce from below
-    this.hemisphere = new THREE.HemisphereLight('#d8ecff', '#8f9a6a', 1.62);
+    this.hemisphere = new THREE.HemisphereLight('#dcefff', '#93a06d', 1.4);
     scene.add(this.hemisphere);
 
-    this.sunLight = new THREE.DirectionalLight('#fff0ce', 2.55);
+    this.sunLight = new THREE.DirectionalLight('#fff1d2', 2.1);
     this.sunLight.position.copy(SUN_DIRECTION).multiplyScalar(150);
     this.sunLight.target.position.set(WORLD.CX, 36, WORLD.CZ);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.mapSize.set(1536, 1536);
     const shadow = this.sunLight.shadow.camera;
-    shadow.left = -84;
-    shadow.right = 84;
-    shadow.top = 92;
-    shadow.bottom = -92;
+    shadow.left = -80;
+    shadow.right = 80;
+    shadow.top = 88;
+    shadow.bottom = -88;
     shadow.near = 10;
     shadow.far = 320;
-    this.sunLight.shadow.bias = -0.00035;
-    this.sunLight.shadow.normalBias = 0.05;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.06;
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 
-    const rim = new THREE.DirectionalLight('#a6d2ff', 0.5);
+    // A cool rim from behind the isles, to peel their silhouettes off the sky.
+    const rim = new THREE.DirectionalLight('#a8d4ff', 0.52);
     rim.position.set(-70, 34, -84);
     scene.add(rim);
 
     // Upward light: fills the underside of the sky island and the belly of the meadow.
-    const bounce = new THREE.DirectionalLight('#bfe4ff', 0.72);
+    const bounce = new THREE.DirectionalLight('#c4e8ff', 0.8);
     bounce.position.set(WORLD.CX + 26, 14, WORLD.CZ + 18);
     bounce.target.position.set(WORLD.CX + 7, WORLD.SKY_BOTTOM, WORLD.CZ - 5);
     scene.add(bounce);
     scene.add(bounce.target);
 
-    const emberGlow = new THREE.PointLight('#ffb066', 42, 46, 2);
-    emberGlow.position.set(WORLD.CX - 8, WORLD.GROUND_TOP + 6, WORLD.CZ + 14);
-    scene.add(emberGlow);
+    // Two warm lamps under the meadow's ember pads, so the grass near spawn glows at its rim.
+    this.emberLights = [];
+    for (const [x, y, z, strength] of [
+      [WORLD.CX - 8, WORLD.GROUND_TOP + 5, WORLD.CZ + 14, 38],
+      [WORLD.CX + 12, WORLD.GROUND_TOP + 4, WORLD.CZ - 6, 22],
+    ]) {
+      const ember = new THREE.PointLight('#ffb066', strength, 40, 2);
+      ember.position.set(x, y, z);
+      scene.add(ember);
+      this.emberLights.push(ember);
+    }
+
+    const rand = cloudRand(1234567);
 
     // ---- clouds: soft sheets high above the isles, drifting east
     this.clouds = new THREE.Group();
     this.clouds.name = 'clouds';
     scene.add(this.clouds);
     this.cloudSprites = [];
-    let state = 1234567;
-    const rand = () => {
-      state = (Math.imul(state ^ (state >>> 11), 2654435761) + 1013904223) >>> 0;
-      return state / 4294967296;
-    };
-    for (let i = 0; i < 26; i += 1) {
+    for (let i = 0; i < 18; i += 1) {
       const high = i % 3 === 0;
       const material = new THREE.MeshBasicMaterial({
         map: textures.cloud,
         transparent: true,
         depthWrite: false,
-        opacity: high ? 0.42 : 0.58,
+        opacity: high ? 0.4 : 0.56,
         color: high ? '#fffaf0' : '#ffffff',
         fog: true,
       });
-      const size = (high ? 104 : 58) + rand() * (high ? 96 : 66);
+      const size = (high ? 104 : 58) + rand() * (high ? 92 : 64);
       const plane = new THREE.Mesh(new THREE.PlaneGeometry(size, size * 0.62), material);
       plane.rotation.x = -Math.PI / 2;
       plane.position.set(
-        WORLD.CX + (rand() - 0.5) * 260,
-        (high ? 112 : 84) + rand() * 18,
-        WORLD.CZ + (rand() - 0.5) * 260,
+        WORLD.CX + (rand() - 0.5) * 250,
+        (high ? 110 : 84) + rand() * 18,
+        WORLD.CZ + (rand() - 0.5) * 250,
       );
       this.clouds.add(plane);
       this.cloudSprites.push({ plane, speed: 0.5 + rand() * 0.9 });
+    }
+
+    // ---- a far ring of upright cloud banks at the horizon: depth behind the two isles
+    this.horizon = new THREE.Group();
+    this.horizon.name = 'horizon-clouds';
+    scene.add(this.horizon);
+    this.horizonBanks = [];
+    for (let i = 0; i < 14; i += 1) {
+      const angle = (i / 14) * Math.PI * 2 + rand() * 0.2;
+      const distance = 250 + rand() * 70;
+      const material = new THREE.MeshBasicMaterial({
+        map: textures.cloud,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.28 + rand() * 0.16,
+        color: '#ffffff',
+        fog: false,
+      });
+      const width = 110 + rand() * 110;
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(width, width * 0.34), material);
+      plane.position.set(
+        WORLD.CX + Math.cos(angle) * distance,
+        -4 + rand() * 40,
+        WORLD.CZ + Math.sin(angle) * distance,
+      );
+      plane.lookAt(WORLD.CX, plane.position.y, WORLD.CZ);
+      this.horizon.add(plane);
+      this.horizonBanks.push({ plane, speed: 0.08 + rand() * 0.12, phase: rand() * 6.28 });
     }
 
     // ---- the cloud sea far below: the isles float over a bright floor of cloud, not over nothing
@@ -160,16 +219,16 @@ export class Environment {
     this.cloudSea.name = 'cloud-sea';
     scene.add(this.cloudSea);
     this.cloudSeaSprites = [];
-    for (let i = 0; i < 16; i += 1) {
+    for (let i = 0; i < 11; i += 1) {
       const material = new THREE.MeshBasicMaterial({
         map: textures.cloud,
         transparent: true,
         depthWrite: false,
-        opacity: 0.5 + rand() * 0.28,
+        opacity: 0.5 + rand() * 0.26,
         color: '#f2f9ff',
         fog: true,
       });
-      const size = 120 + rand() * 110;
+      const size = 130 + rand() * 110;
       const plane = new THREE.Mesh(new THREE.PlaneGeometry(size, size * 0.8), material);
       plane.rotation.x = -Math.PI / 2;
       plane.position.set(
@@ -184,12 +243,12 @@ export class Environment {
     // ---- the lake: a gently moving sheet of water in the meadow's basin
     this.waterTexture = textures.water;
     this.water = new THREE.Mesh(
-      new THREE.CircleGeometry(WORLD.LAKE.radius + 1.6, 48),
+      new THREE.CircleGeometry(WORLD.LAKE.radius + 1.8, 40),
       new THREE.MeshPhongMaterial({
         map: textures.water,
-        color: '#b6f2f4',
+        color: '#bff6f6',
         transparent: true,
-        opacity: 0.8,
+        opacity: 0.82,
         shininess: 110,
         specular: '#ffffff',
         depthWrite: false,
@@ -207,15 +266,27 @@ export class Environment {
     this.waterTexture.offset.x = (time * 0.012) % 1;
     this.waterTexture.offset.y = (time * 0.007) % 1;
     this.water.position.y = WORLD.WATER_Y + Math.sin(time * 0.8) * 0.04;
+
+    // Clouds wrap a long way out, so the sky never shows a seam where one turns around.
     for (const { plane, speed } of this.cloudSprites) {
       plane.position.x += speed * dt;
-      if (plane.position.x > WORLD.CX + 180) plane.position.x = WORLD.CX - 180;
+      if (plane.position.x > WORLD.CX + 175) plane.position.x = WORLD.CX - 175;
     }
     for (const { plane, speed } of this.cloudSeaSprites) {
       plane.position.x += speed * dt * 0.7;
-      if (plane.position.x > WORLD.CX + 210) plane.position.x = WORLD.CX - 210;
+      if (plane.position.x > WORLD.CX + 205) plane.position.x = WORLD.CX - 205;
     }
-    this.sunLight.intensity = 2.55 + Math.sin(time * 0.6) * 0.06;
+    for (const { plane, speed, phase } of this.horizonBanks) {
+      plane.position.y += Math.sin(time * speed + phase) * dt * 0.6;
+      plane.material.opacity = 0.22 + 0.1 * Math.sin(time * 0.2 + phase);
+    }
+
+    this.sunLight.intensity = 2.5 + Math.sin(time * 0.6) * 0.05;
+    this.sunGroup.children[1].material.opacity = 0.12 + Math.sin(time * 0.35) * 0.02;
+    for (let i = 0; i < this.emberLights.length; i += 1) {
+      const light = this.emberLights[i];
+      light.intensity = (i === 0 ? 38 : 22) * (0.92 + 0.08 * Math.sin(time * 2.3 + i * 2));
+    }
   }
 }
 

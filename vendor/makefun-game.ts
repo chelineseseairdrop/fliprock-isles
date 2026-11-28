@@ -269,6 +269,7 @@ export function readGameTree(gameDir: string, caps: GameCaps = {}): GameTree {
   let totalBytes = 0;
   while (stack.length > 0) {
     const rel = stack.pop()!;
+    // Each directory's own listing, by path relative to game/ ('', then 'src', ...).
     let entries;
     try {
       entries = readdirSync(rel === '' ? gameDir : join(gameDir, rel), { withFileTypes: true });
@@ -472,6 +473,7 @@ export function htmlFacts(html: string): HtmlFacts {
       const attrs = attributesOf(html.slice(at + 7, end));
       const type = (attrs.get('type') ?? '').trim().toLowerCase();
       const src = attrs.get('src') ?? null;
+      // Only an inline script has a body worth reading; either way the scan resumes past its close tag.
       let body = '';
       if (src === null) {
         const close = closeIndexOf(html, end + 1, 'script');
@@ -606,6 +608,7 @@ export function resolveGamePath(ref: string, from: string): string | null {
   const cut = ref.search(/[?#]/);
   const raw = cut < 0 ? ref : ref.slice(0, cut);
   if (raw === '') return null;
+  // The importer's directory, then each segment of the reference: '.' stays put, '..' climbs or refuses.
   const parts = from.split('/').slice(0, -1);
   for (const seg of raw.split('/')) {
     if (seg === '' || seg === '.') continue;
@@ -843,6 +846,7 @@ export function sourceImports(source: string): string[] {
       prev = 'a';
       if (word === 'import') {
         skipSpace();
+        // A dynamic import() or an import.meta is not a static import.
         if (source[i] === '(' || source[i] === '.') continue;
         const spec = clause(['=', ';']);
         if (spec !== null) out.push(spec);
@@ -916,6 +920,7 @@ export function importOrder(sources: readonly GameSource[], facts: HtmlFacts): s
   const order: string[] = [];
   const seen = new Set<string>();
   const visit = (path: string, walk = true): void => {
+    // Only a JS module that is really in game/ is listed, and only the first time it is reached.
     if (seen.has(path) || !MODULE_NAME.test(path) || !byPath.has(path)) return;
     seen.add(path);
     order.push(path);
@@ -1007,6 +1012,7 @@ function gameBlockLines(tree: GameTree): string[] {
     const more = vendored.length > VENDORED_LISTED ? `, and ${vendored.length - VENDORED_LISTED} more` : '';
     lines.push(`  ${listed.join(', ')}${more}`);
   }
+  // Assets are counted by extension, never listed one by one.
   const byExt = new Map<string, { n: number; bytes: number }>();
   for (const f of assets) {
     const ext = extensionOf(f.path);
@@ -1094,6 +1100,7 @@ export function buildDossier(dir: string, caps: DossierCaps): Uint8Array {
     if ((s.max as number) < maxImages.n) maxImages = { n: s.max as number, whose: 'caps.screenshots.max allows' };
     if ((s.max_bytes as number) < maxImageBytes.n) maxImageBytes = { n: s.max_bytes as number, whose: 'caps.screenshots.max_bytes allows' };
   }
+  // Only the three game caps pass through to readGameTree, after the same whole-number check.
   const gameCaps: GameCaps = {};
   for (const k of ['game_max_files', 'game_max_bytes', 'game_path_max_bytes'] as const) {
     const v = caps[k] as unknown;
@@ -1114,6 +1121,7 @@ export function buildDossier(dir: string, caps: DossierCaps): Uint8Array {
   const rest = sources.map((s) => s.path).filter((p) => !seen.has(p)).sort(byCodeUnit);
   const order = [INDEX_HTML, ...ordered, ...rest];
 
+  // Each source's text, fence and fenced block, worked out once per path and remembered.
   const codes = new Map<string, SourceCode>();
   const codeOf = (path: string): SourceCode | null => {
     let code = codes.get(path);
@@ -1150,6 +1158,7 @@ export function buildDossier(dir: string, caps: DossierCaps): Uint8Array {
   })();
   if (shotNames.length === 0) throw new DossierError('buildDossier: screenshots/ holds no image: the first is the cover');
   if (shotNames.length > maxImages.n) throw new DossierError(`buildDossier: screenshots/ holds ${shotNames.length} files, over the ${maxImages.n} ${maxImages.whose}`, 'screenshots.max');
+  // Every image, checked for name, size and real PNG or JPEG content, then carried as base64 with its hash.
   const images = shotNames.map((name) => {
     if (!IMAGE_NAME.test(name)) throw new DossierError(`buildDossier: screenshots/${name}: a name is letters, digits and . _ -, 1 to 128 characters, not starting with . or -`);
     const size = lstatSync(join(dir, 'screenshots', name)).size;
@@ -1178,6 +1187,7 @@ export function buildDossier(dir: string, caps: DossierCaps): Uint8Array {
   let out = head;
   let used = byteLength(head);
   let kept = 0;
+  // Whole sections first, each with the room the cut line for whatever follows would need.
   for (; kept < sections.length; kept++) {
     const section = sections[kept]!;
     const restCount = sections.length - kept - 1;

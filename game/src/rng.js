@@ -1,6 +1,11 @@
-// A tiny deterministic random number generator and the value noise the isles are grown from:
-// no library, and the same seed always makes the same isles, so a screenshot's seed always frames
-// the same world.
+// A tiny deterministic random number generator and the value noise the isles are grown from. No
+// library, and one seed always makes the same isles, so a screenshot's seed always frames the same
+// world. Every island, tree, flower and cloud placement in the game comes through here.
+
+/** Keep `v` inside [lo, hi]. */
+export function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
 
 /** A seeded mulberry32 generator: a function returning floats in [0, 1). */
 export function makeRng(seed) {
@@ -24,7 +29,7 @@ export function randFloat(rng, lo, hi) {
   return lo + rng() * (hi - lo);
 }
 
-/** A stable hash of two integers and a seed, in [0, 1). */
+/** A stable hash of two integers and a seed, in [0, 1): the lattice underneath the noise. */
 export function hash2(x, z, seed = 0) {
   let h = Math.imul(x | 0, 374761393) ^ Math.imul(z | 0, 668265263) ^ Math.imul(seed | 0, 2246822519);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -32,6 +37,7 @@ export function hash2(x, z, seed = 0) {
   return (h >>> 0) / 4294967296;
 }
 
+/** The fade curve that keeps value noise smooth across a lattice cell. */
 const smooth = (t) => t * t * (3 - 2 * t);
 
 /** Value noise in [0, 1] over a 2D lattice, smoothly interpolated. */
@@ -65,11 +71,6 @@ export function fbm(x, z, seed = 0, octaves = 4) {
 /** A smooth 0..1 ridge, sharp near 1: for the rocky creases of an island's underside. */
 export function ridge(x, z, seed = 0) {
   return 1 - Math.abs(noise2(x, z, seed) * 2 - 1);
-}
-
-/** Keep `v` inside [lo, hi]. */
-export function clamp(v, lo, hi) {
-  return v < lo ? lo : v > hi ? hi : v;
 }
 
 /** Smoothstep of `v` between `edge0` and `edge1`, in [0, 1]. */

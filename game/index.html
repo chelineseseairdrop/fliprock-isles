@@ -7,9 +7,11 @@
     <title>Fliprock Isles — a tiny voxel world with two skies</title>
     <meta
       name="description"
-      content="Fliprock Isles: a hand-built voxel island that floats over a sea of cloud. Find six skyshards, build with what you break, and flip gravity to walk on the sky."
+      content="Fliprock Isles: a hand-built voxel island that floats over a sea of cloud. Gather six skyshards, build with what you break, and flip gravity to walk on the sky."
     />
     <link rel="stylesheet" href="./src/styles.css" />
+    <link rel="modulepreload" href="./vendor/three.module.min.js" />
+    <!-- One bare specifier, so the modules can say `import ... from 'three'`. -->
     <script type="importmap">
       {
         "imports": {
@@ -19,7 +21,8 @@
     </script>
   </head>
   <body>
-    <canvas id="view" aria-label="The isles"></canvas>
+    <!-- The world is a single canvas; every other element here floats over it. -->
+    <canvas id="view" aria-label="The isles: a floating meadow under an upside-down sky island"></canvas>
     <div class="vignette"></div>
 
     <div id="hud" class="hud hidden">
@@ -32,13 +35,17 @@
           </div>
           <div id="crystalPips" class="pips"></div>
         </div>
+        <div class="score-row">
+          <span class="score-label">SCORE</span>
+          <span id="scoreValue" class="score-value">0</span>
+        </div>
         <p id="objectiveText" class="objective">Recover the six skyshards hidden around the isles.</p>
       </div>
 
       <div class="hud-topright">
-        <div class="timer-block">
+        <div id="timerBlock" class="timer-block">
           <span class="timer-label">TIME</span>
-          <span id="timer" class="timer">0:00</span>
+          <span id="timer" class="timer">5:00</span>
         </div>
         <div id="gravityBadge" class="gravity down">
           <span id="gravityArrow" class="gravity-arrow">↓</span>
@@ -52,14 +59,14 @@
           <div class="compass-needle"></div>
         </div>
         <div class="hint-row">
-          <kbd>F</kbd> flip gravity
+          <kbd>G</kbd> flip gravity
           <kbd>LMB</kbd> break
           <kbd>RMB</kbd> place
         </div>
       </div>
 
       <div class="hud-bottom">
-        <div id="toast" class="toast"></div>
+        <div id="toast" class="toast" role="status" aria-live="polite"></div>
         <div id="hotbar" class="hotbar"></div>
       </div>
 
@@ -73,8 +80,8 @@
         <p class="eyebrow">A tiny voxel world, two skies</p>
         <h1 class="logo"><span class="logo-flip">FLIPROCK</span><span class="logo-isles">ISLES</span></h1>
         <p class="tagline">
-          Wander a meadow floating over a sea of cloud, gather the six skyshards,
-          and flip gravity to walk the sky island's underside like a ceiling turned floor.
+          Wander a meadow that floats over a sea of cloud, gather the six skyshards, and flip gravity to
+          walk the sky island's underside like a ceiling turned floor.
         </p>
         <div class="title-actions">
           <button id="playButton" class="btn primary" type="button">Play</button>
@@ -84,13 +91,17 @@
         <div class="controls">
           <div class="control"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk</div>
           <div class="control"><kbd>Space</kbd> jump</div>
-          <div class="control"><kbd>F</kbd> flip gravity</div>
+          <div class="control"><kbd>G</kbd> flip gravity</div>
           <div class="control"><kbd>Shift</kbd> sprint</div>
           <div class="control"><kbd>LMB</kbd> break block</div>
           <div class="control"><kbd>RMB</kbd> place block</div>
           <div class="control"><kbd>1</kbd>–<kbd>6</kbd> choose block</div>
           <div class="control"><kbd>M</kbd> mute sound</div>
         </div>
+        <p class="pad-note">
+          Or stand on an ember pad: the amber rings in the grass flip you as well, and the cyan rings set
+          into the sky island's ceiling bring you back down.
+        </p>
       </div>
     </section>
 
@@ -100,8 +111,8 @@
         <p class="eyebrow">Every shard recovered</p>
         <h2>Sky Cleared</h2>
         <p class="card-sub">
-          All six skyshards are yours. The isles keep their quiet, and the cloud sea below
-          has never looked so calm.
+          All six skyshards are yours. The isles keep their quiet, and the cloud sea below has never
+          looked so calm.
         </p>
         <div class="stats">
           <div class="stat">
@@ -149,6 +160,7 @@
       </div>
     </section>
 
+    <!-- The veil over the first frame; the game fades it out once it has drawn. -->
     <div id="boot" class="boot">
       <div class="boot-inner">
         <span class="boot-title">Fliprock Isles</span>

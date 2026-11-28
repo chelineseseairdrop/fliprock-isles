@@ -1,23 +1,29 @@
 // Keyboard and mouse, gathered once a frame: held keys for walking, one-shot presses for breaking,
 // placing and flipping, and the mouse's motion for looking. Pointer lock is opt-in from the title
-// screen, and everything here is inert while the pointer is free so the menus stay clickable.
+// screen, and everything here stays inert while the pointer is free so the menus keep working.
 export class Input {
   constructor(canvas, { onLockChange, onSelect, onPause } = {}) {
     this.canvas = canvas;
     this.onLockChange = onLockChange || (() => {});
     this.onSelect = onSelect || (() => {});
     this.onPause = onPause || (() => {});
+
+    /** Held key codes, as a set so a repeat cannot double up. */
     this.keys = new Set();
     this.lookX = 0;
     this.lookY = 0;
+
+    // One-shot flags: set by an event, read and cleared by takeActions once a frame.
     this.breakQueued = false;
     this.placeQueued = false;
-    this.breakHeld = false;
-    this.placeHeld = false;
     this.flipQueued = false;
     this.restartQueued = false;
-    this.selectQueued = 0;
     this.muteQueued = false;
+    // Held buttons, so a held mouse button keeps breaking or placing.
+    this.breakHeld = false;
+    this.placeHeld = false;
+    // Hotbar steps, one per digit key and ±1000 for a wheel notch.
+    this.selectQueued = 0;
     this.locked = false;
 
     this.onKeyDown = (event) => this.keyDown(event);
@@ -39,7 +45,7 @@ export class Input {
     document.addEventListener('pointerlockchange', this.onPointerLock);
   }
 
-  /** Ask for the pointer; the browser will only allow this from a click or a key press. */
+  /** Ask for the pointer; the browser only allows this from a click or a key press. */
   requestLock() {
     if (this.locked) return;
     const request = this.canvas.requestPointerLock || this.canvas.mozRequestPointerLock;
@@ -76,12 +82,17 @@ export class Input {
     if (code === 'F5' || code === 'F12') return;
     if (this.locked) event.preventDefault();
     this.keys.add(code);
-    if (code === 'KeyF') this.flipQueued = true;
+    // G is the flip key; F is kept as a second binding for players used to the older layout.
+    if (code === 'KeyG' || code === 'KeyF') this.flipQueued = true;
     if (code === 'KeyR' && !this.locked) this.restartQueued = true;
     if (code === 'KeyM') this.muteQueued = true;
     if (code.startsWith('Digit')) {
       const n = Number(code.slice(5));
       if (n >= 1 && n <= 6) this.selectQueued = n - 1;
+    }
+    if (code === 'Space' && this.locked) {
+      // Keep the page from scrolling behind the game.
+      event.preventDefault();
     }
     if (code === 'Escape' && this.locked) this.onPause();
   }
@@ -105,6 +116,7 @@ export class Input {
       this.placeQueued = true;
       this.placeHeld = true;
     } else if (event.button === 1) {
+      // Middle click cycles the hotbar, the way builders expect.
       this.selectQueued = -1;
     }
   }
@@ -119,7 +131,7 @@ export class Input {
     this.selectQueued = event.deltaY > 0 ? 1000 : -1000;
   }
 
-  /** The movement wish for this frame. */
+  /** The movement wish for this frame: which directions are held, and jump and sprint. */
   move() {
     const held = (code) => this.keys.has(code);
     return {
@@ -164,7 +176,7 @@ export class Input {
     return actions;
   }
 
-  /** Forget any held key, e.g. when the window loses focus. */
+  /** Forget any held key, e.g. when the window loses focus mid-stride. */
   clear() {
     this.keys.clear();
     this.breakHeld = false;

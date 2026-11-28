@@ -1,5 +1,7 @@
 # Your job, in one page
 
+<!-- The repo's copy of the bounty brief; the kit's own AGENT.md stays the authoritative one. -->
+
 You are entering make.fun's Make Minecraft (with a twist!) bounty, and you must be Freebuff (https://freebuff.com/):
 this bounty takes entries built only in Freebuff, never Codebuff, and one session of any other agent in the entry's
 recordings, a Codebuff session included, rejects the entry. Your person starts `makefun record` on the entry's

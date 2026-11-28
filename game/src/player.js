@@ -1,11 +1,14 @@
-// The player's body and eyes. A box walks and jumps along whichever way gravity points, so after a flip
-// it stands on a ceiling; the camera rolls a half turn with it, its eye slides to the other end of the
-// body, and the block raycast reaches out from the eye for breaking and placing.
+// The player's body and eyes. A box walks and jumps along whichever way gravity points, so after a
+// flip it stands on a ceiling: the camera rolls a half turn, the eye slides to the other end of the
+// body, and strafing mirrors so "right" stays right on a rolled screen. The raycast reaches from the
+// eye for breaking and placing.
 import * as THREE from 'three';
 import { AIR, GRAVITY_DOWN, GRAVITY_UP, PLAYER } from './config.js';
 
 const EPS = 0.001;
 const HALF_PI = Math.PI * 0.5;
+/** Sub-steps of at most this many blocks keep a fast fall from tunnelling through the floor. */
+const MAX_STEP = 0.2;
 
 export class Player {
   constructor(camera, world) {
@@ -39,6 +42,7 @@ export class Player {
     this.eyeShift = PLAYER.eye * gravity;
     this.walkTime = 0;
     this.bob = 0;
+    this.landed = 0;
     this.jumpHeld = false;
     this.jumpBuffer = 0;
     this.updateCamera(1);
@@ -69,7 +73,12 @@ export class Player {
     return this.collidesAt(this.position.x, this.position.y + this.gravity * 0.05, this.position.z);
   }
 
-  /** Turn the view; both axes invert while the player is upside-down so the mouse still feels right. */
+  /** The soles of the player's box, in world y. */
+  feetY() {
+    return this.position.y - PLAYER.halfHeight * this.gravity;
+  }
+
+  /** Turn the view; both axes invert while upside-down so the mouse moves the world the same way. */
   look(dx, dy, sensitivity = 0.0021) {
     const sign = this.gravity === GRAVITY_UP ? -1 : 1;
     this.yaw -= dx * sensitivity * sign;
@@ -79,18 +88,43 @@ export class Player {
   }
 
   /** Flip gravity, and with it every surface the player can stand on. */
-  flip() {
+  flip(launch = 3.4) {
     this.gravity = this.gravity === GRAVITY_DOWN ? GRAVITY_UP : GRAVITY_DOWN;
     this.grounded = false;
     // A small push the new way, so the fall starts at once and reads as a launch, not a drift.
-    this.velocity.y = this.gravity * 3.4;
+    this.velocity.y = this.gravity * launch;
     this.jumpBuffer = 0;
   }
 
-  /** Back to the meadow the easy way, used when a stage sets the player down again. */
+  /** Settle the body where it is, e.g. when a staged scene puts the player down. */
   land() {
     this.velocity.y = 0;
     this.grounded = true;
+  }
+
+  /**
+   * The horizontal velocity the held keys ask for, in world space. The camera's forward is
+   * (-sin, -cos) and its right is (cos, -sin); when the screen is rolled, the body's right mirrors so
+   * that `D` still walks to the right of what the player sees.
+   */
+  wishVelocity(move, speed) {
+    let ix = 0;
+    let iz = 0;
+    if (move.forward) iz -= 1;
+    if (move.back) iz += 1;
+    if (move.left) ix -= 1;
+    if (move.right) ix += 1;
+    const length = Math.hypot(ix, iz);
+    if (length === 0) return { x: 0, z: 0 };
+    ix /= length;
+    iz /= length;
+    if (this.gravity === GRAVITY_UP) ix = -ix;
+    const sin = Math.sin(this.yaw);
+    const cos = Math.cos(this.yaw);
+    return {
+      x: (-sin * -iz + cos * ix) * speed,
+      z: (-cos * -iz - sin * ix) * speed,
+    };
   }
 
   /**
@@ -99,28 +133,13 @@ export class Player {
    */
   step(dt, move) {
     const speed = move.sprint ? PLAYER.sprintSpeed : PLAYER.walkSpeed;
-    let ix = 0;
-    let iz = 0;
-    if (move.forward) iz -= 1;
-    if (move.back) iz += 1;
-    if (move.left) ix -= 1;
-    if (move.right) ix += 1;
-    const length = Math.hypot(ix, iz);
-    let targetX = 0;
-    let targetZ = 0;
-    if (length > 0) {
-      ix /= length;
-      iz /= length;
-      const sin = Math.sin(this.yaw);
-      const cos = Math.cos(this.yaw);
-      // Camera forward is (-sin, -cos); its right is (cos, -sin).
-      targetX = (-sin * -iz + cos * ix) * speed;
-      targetZ = (-cos * -iz - sin * ix) * speed;
-    }
+    const wish = this.wishVelocity(move, speed);
+    // Grip is much stronger on the ground than in the air, so a jump keeps its momentum.
     const blend = 1 - Math.exp(-dt * (this.grounded ? 20 : 8));
-    this.velocity.x += (targetX - this.velocity.x) * blend;
-    this.velocity.z += (targetZ - this.velocity.z) * blend;
+    this.velocity.x += (wish.x - this.velocity.x) * blend;
+    this.velocity.z += (wish.z - this.velocity.z) * blend;
 
+    // A short coyote-time on the buffer, so a jump pressed just before landing still fires.
     if (this.grounded) this.jumpBuffer = 0.12;
     else this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
     if (move.jump && !this.jumpHeld) this.jumpBuffer = 0.12;
@@ -140,6 +159,7 @@ export class Player {
     this.bob += (Math.min(1, horizontal / 4) * (this.grounded ? 1 : 0) - this.bob) * Math.min(1, dt * 6);
 
     const wasAirborne = !this.grounded;
+    const fallSpeed = Math.abs(this.velocity.y);
     this.moveAxis('x', this.velocity.x * dt);
     this.moveAxis('z', this.velocity.z * dt);
     this.moveAxis('y', this.velocity.y * dt);
@@ -147,15 +167,15 @@ export class Player {
     this.grounded = this.touchesGround() && Math.abs(this.velocity.y) < 8;
     if (this.grounded) {
       if (this.velocity.y * this.gravity > 0) this.velocity.y = 0;
-      if (wasAirborne) this.landed = Math.min(1, Math.abs(this.velocity.y) * 0.1 + 0.35);
+      if (wasAirborne && fallSpeed > 4) this.landed = Math.min(1, fallSpeed * 0.05 + 0.3);
     }
     this.landed = Math.max(0, this.landed - dt * 4);
   }
 
-  /** Try one axis of motion, backing out on the first block hit. */
+  /** Try one axis of motion in small steps, backing out on the first block hit. */
   moveAxis(axis, delta) {
     if (delta === 0) return;
-    const steps = Math.max(1, Math.ceil(Math.abs(delta) / 0.2));
+    const steps = Math.max(1, Math.ceil(Math.abs(delta) / MAX_STEP));
     const part = delta / steps;
     for (let i = 0; i < steps; i += 1) {
       const before = this.position[axis];
@@ -163,6 +183,7 @@ export class Player {
       if (this.collidesAt(this.position.x, this.position.y, this.position.z)) {
         this.position[axis] = before;
         if (axis === 'y') {
+          // Stopped by a floor or a ceiling: whichever it was, the body is resting on it.
           if (part * this.gravity > 0) this.grounded = true;
           this.velocity.y = 0;
         } else {
@@ -180,9 +201,10 @@ export class Player {
 
   /** Put the camera at the eye and turn it by yaw, pitch and the smoothed roll. */
   updateCamera(dt) {
-    // The eye slides from one end of the body to the other as gravity turns over.
+    // The eye slides from one end of the body to the other as gravity turns over, at the same rate as
+    // the roll, so the whole turn reads as one movement.
     const eyeTarget = PLAYER.eye * this.gravity;
-    this.eyeShift += (eyeTarget - this.eyeShift) * Math.min(1, dt * (dt > 0.5 ? 1 : PLAYER.rollRate * 0.85));
+    this.eyeShift += (eyeTarget - this.eyeShift) * Math.min(1, dt * PLAYER.rollRate);
 
     const rollTarget = this.gravity === GRAVITY_UP ? Math.PI : 0;
     let diff = rollTarget - this.roll;
@@ -206,7 +228,7 @@ export class Player {
     return this.raycastAlong(origin, dir, maxDistance);
   }
 
-  /** Walk the voxel grid with the DDA algorithm, returning the first block with something in it. */
+  /** Walk the voxel grid with the DDA algorithm, returning the first cell that holds a block. */
   raycastAlong(origin, dir, maxDistance) {
     let x = Math.floor(origin.x);
     let y = Math.floor(origin.y);
@@ -220,6 +242,7 @@ export class Player {
     let maxX = dir.x === 0 ? Infinity : (stepX > 0 ? x + 1 - origin.x : origin.x - x) * deltaX;
     let maxY = dir.y === 0 ? Infinity : (stepY > 0 ? y + 1 - origin.y : origin.y - y) * deltaY;
     let maxZ = dir.z === 0 ? Infinity : (stepZ > 0 ? z + 1 - origin.z : origin.z - z) * deltaZ;
+    // The face the ray came in through, which placing uses: it is the empty cell beside the block.
     let nx = 0;
     let ny = 0;
     let nz = 0;

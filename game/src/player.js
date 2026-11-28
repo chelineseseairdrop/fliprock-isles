@@ -1,10 +1,11 @@
 // The player's body and eyes. A box walks and jumps along whichever way gravity points, so after a flip
-// it stands on a ceiling; the camera rolls a half turn with it, and the block raycast reaches out from
-// the eye for breaking and placing.
+// it stands on a ceiling; the camera rolls a half turn with it, its eye slides to the other end of the
+// body, and the block raycast reaches out from the eye for breaking and placing.
 import * as THREE from 'three';
 import { AIR, GRAVITY_DOWN, GRAVITY_UP, PLAYER } from './config.js';
 
 const EPS = 0.001;
+const HALF_PI = Math.PI * 0.5;
 
 export class Player {
   constructor(camera, world) {
@@ -17,10 +18,13 @@ export class Player {
     this.yaw = 0;
     this.pitch = 0;
     this.roll = 0;
+    this.eyeShift = PLAYER.eye;
     this.walkTime = 0;
+    this.bob = 0;
     this.jumpHeld = false;
     this.jumpBuffer = 0;
-    camera.rotation.order = 'YXZ';
+    this.landed = 0;
+    this.camera.rotation.order = 'YXZ';
   }
 
   /** Drop the player at a world position (its box's centre), facing `yaw` and `pitch`. */
@@ -32,7 +36,11 @@ export class Player {
     this.yaw = yaw;
     this.pitch = pitch;
     this.roll = gravity === GRAVITY_UP ? Math.PI : 0;
+    this.eyeShift = PLAYER.eye * gravity;
+    this.walkTime = 0;
+    this.bob = 0;
     this.jumpHeld = false;
+    this.jumpBuffer = 0;
     this.updateCamera(1);
   }
 
@@ -58,15 +66,15 @@ export class Player {
 
   /** Is there solid ground a hair beyond the player's feet, the way gravity points? */
   touchesGround() {
-    return this.collidesAt(this.position.x, this.position.y + this.gravity * 0.04, this.position.z);
+    return this.collidesAt(this.position.x, this.position.y + this.gravity * 0.05, this.position.z);
   }
 
   /** Turn the view; both axes invert while the player is upside-down so the mouse still feels right. */
-  look(dx, dy, sensitivity = 0.0022) {
+  look(dx, dy, sensitivity = 0.0021) {
     const sign = this.gravity === GRAVITY_UP ? -1 : 1;
     this.yaw -= dx * sensitivity * sign;
     this.pitch -= dy * sensitivity * sign;
-    const limit = Math.PI * 0.495;
+    const limit = HALF_PI - 0.012;
     this.pitch = Math.max(-limit, Math.min(limit, this.pitch));
   }
 
@@ -74,7 +82,15 @@ export class Player {
   flip() {
     this.gravity = this.gravity === GRAVITY_DOWN ? GRAVITY_UP : GRAVITY_DOWN;
     this.grounded = false;
+    // A small push the new way, so the fall starts at once and reads as a launch, not a drift.
+    this.velocity.y = this.gravity * 3.4;
+    this.jumpBuffer = 0;
+  }
+
+  /** Back to the meadow the easy way, used when a stage sets the player down again. */
+  land() {
     this.velocity.y = 0;
+    this.grounded = true;
   }
 
   /**
@@ -101,7 +117,7 @@ export class Player {
       targetX = (-sin * -iz + cos * ix) * speed;
       targetZ = (-cos * -iz - sin * ix) * speed;
     }
-    const blend = 1 - Math.exp(-dt * (this.grounded ? 18 : 7));
+    const blend = 1 - Math.exp(-dt * (this.grounded ? 20 : 8));
     this.velocity.x += (targetX - this.velocity.x) * blend;
     this.velocity.z += (targetZ - this.velocity.z) * blend;
 
@@ -119,19 +135,27 @@ export class Player {
     const terminal = PLAYER.terminal;
     this.velocity.y = Math.max(-terminal, Math.min(terminal, this.velocity.y));
 
-    if (Math.abs(this.velocity.x) + Math.abs(this.velocity.z) > 0.5) this.walkTime += dt * 7;
+    const horizontal = Math.hypot(this.velocity.x, this.velocity.z);
+    if (horizontal > 0.6 && this.grounded) this.walkTime += dt * (horizontal / PLAYER.walkSpeed) * 9;
+    this.bob += (Math.min(1, horizontal / 4) * (this.grounded ? 1 : 0) - this.bob) * Math.min(1, dt * 6);
+
+    const wasAirborne = !this.grounded;
     this.moveAxis('x', this.velocity.x * dt);
     this.moveAxis('z', this.velocity.z * dt);
     this.moveAxis('y', this.velocity.y * dt);
 
-    this.grounded = this.touchesGround() && Math.abs(this.velocity.y) < 6;
-    if (this.grounded && this.velocity.y * this.gravity > 0) this.velocity.y = 0;
+    this.grounded = this.touchesGround() && Math.abs(this.velocity.y) < 8;
+    if (this.grounded) {
+      if (this.velocity.y * this.gravity > 0) this.velocity.y = 0;
+      if (wasAirborne) this.landed = Math.min(1, Math.abs(this.velocity.y) * 0.1 + 0.35);
+    }
+    this.landed = Math.max(0, this.landed - dt * 4);
   }
 
   /** Try one axis of motion, backing out on the first block hit. */
   moveAxis(axis, delta) {
     if (delta === 0) return;
-    const steps = Math.max(1, Math.ceil(Math.abs(delta) / 0.18));
+    const steps = Math.max(1, Math.ceil(Math.abs(delta) / 0.2));
     const part = delta / steps;
     for (let i = 0; i < steps; i += 1) {
       const before = this.position[axis];
@@ -151,18 +175,27 @@ export class Player {
 
   /** The eye's world position: above the body's centre normally, below it when flipped. */
   eyePosition(target = new THREE.Vector3()) {
-    return target.set(this.position.x, this.position.y + PLAYER.eye * this.gravity, this.position.z);
+    return target.set(this.position.x, this.position.y + this.eyeShift, this.position.z);
   }
 
   /** Put the camera at the eye and turn it by yaw, pitch and the smoothed roll. */
   updateCamera(dt) {
-    const targetRoll = this.gravity === GRAVITY_UP ? Math.PI : 0;
-    let diff = targetRoll - this.roll;
+    // The eye slides from one end of the body to the other as gravity turns over.
+    const eyeTarget = PLAYER.eye * this.gravity;
+    this.eyeShift += (eyeTarget - this.eyeShift) * Math.min(1, dt * (dt > 0.5 ? 1 : PLAYER.rollRate * 0.85));
+
+    const rollTarget = this.gravity === GRAVITY_UP ? Math.PI : 0;
+    let diff = rollTarget - this.roll;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
-    this.roll += diff * Math.min(1, dt * 9);
+    this.roll += diff * Math.min(1, dt * PLAYER.rollRate);
+
+    const sway = Math.sin(this.walkTime) * 0.045 * this.bob;
+    const lift = Math.abs(Math.cos(this.walkTime)) * 0.035 * this.bob;
     this.eyePosition(this.camera.position);
-    this.camera.rotation.set(this.pitch, this.yaw, this.roll);
+    // A little head bob along the body's own up, which is gravity's opposite.
+    this.camera.position.y += (lift - this.landed * 0.16) * -this.gravity;
+    this.camera.rotation.set(this.pitch, this.yaw, this.roll + sway * this.gravity);
   }
 
   /** What block the eye is looking at within reach: `{x,y,z,nx,ny,nz,distance}` or null. */
@@ -184,17 +217,16 @@ export class Player {
     const deltaX = dir.x === 0 ? Infinity : Math.abs(1 / dir.x);
     const deltaY = dir.y === 0 ? Infinity : Math.abs(1 / dir.y);
     const deltaZ = dir.z === 0 ? Infinity : Math.abs(1 / dir.z);
-    let maxX = dir.x === 0 ? Infinity : ((stepX > 0 ? x + 1 - origin.x : origin.x - x) * deltaX);
-    let maxY = dir.y === 0 ? Infinity : ((stepY > 0 ? y + 1 - origin.y : origin.y - y) * deltaY);
-    let maxZ = dir.z === 0 ? Infinity : ((stepZ > 0 ? z + 1 - origin.z : origin.z - z) * deltaZ);
+    let maxX = dir.x === 0 ? Infinity : (stepX > 0 ? x + 1 - origin.x : origin.x - x) * deltaX;
+    let maxY = dir.y === 0 ? Infinity : (stepY > 0 ? y + 1 - origin.y : origin.y - y) * deltaY;
+    let maxZ = dir.z === 0 ? Infinity : (stepZ > 0 ? z + 1 - origin.z : origin.z - z) * deltaZ;
     let nx = 0;
     let ny = 0;
     let nz = 0;
     let distance = 0;
     for (let guard = 0; guard < 256; guard += 1) {
-      if (this.world.get(x, y, z) !== AIR) {
-        return { x, y, z, nx, ny, nz, distance };
-      }
+      const id = this.world.get(x, y, z);
+      if (id !== AIR) return { x, y, z, nx, ny, nz, distance };
       if (maxX < maxY && maxX < maxZ) {
         x += stepX;
         distance = maxX;

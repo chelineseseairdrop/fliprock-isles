@@ -1,7 +1,7 @@
-// The isles themselves: one voxel grid holding a lush ground island, an upside-down sky island above
-// it and a few small drifting rocks, generated from a seed and meshed in chunks. It also owns every
-// edit the player makes (breaking and placing), the loose sand that falls the way gravity points, and
-// the crystals seeded for the player to find.
+// The isles themselves: one voxel grid holding a lush meadow island, an upside-down sky island above
+// it and a few drifting rocks, grown from a seed and meshed in chunks. It also owns every edit the
+// player makes (breaking and placing), the loose sand that falls the way gravity points, and the six
+// sky-crystals seeded for the player to find.
 import * as THREE from 'three';
 import {
   AIR,
@@ -21,28 +21,27 @@ import {
   STONE,
   TUFT,
   WORLD,
-  isSolid,
 } from './config.js';
-import { fbm, hash2, makeRng, randInt } from './rng.js';
+import { clamp, fbm, hash2, makeRng, randInt } from './rng.js';
 import { meshChunk } from './chunkmesher.js';
 
-/** Where the sky island floats: its flat walkable underside, radius and centre. */
+/** Where the sky island floats: its flat walkable ceiling, radius and centre. */
 export const SKY_ISLE = {
-  cx: WORLD.CX + 6,
-  cz: WORLD.CZ - 4,
-  rx: 17,
-  rz: 14,
+  cx: WORLD.CX + 7,
+  cz: WORLD.CZ - 5,
+  rx: 16,
+  rz: 13,
   bottom: WORLD.SKY_BOTTOM,
 };
 
 const CHUNKS_X = Math.ceil(WORLD.W / CHUNK);
 const CHUNKS_Z = Math.ceil(WORLD.D / CHUNK);
 
-/** The island's outline: 0 in the middle, 1 at the shore, a noisy wobble on the way. */
+/** The island's outline: 0 in the middle, 1 at the shore, with a noisy wobble on the way out. */
 function islandField(x, z, cx, cz, rx, rz, seed, wobble = 0.16) {
   const dx = (x - cx) / rx;
   const dz = (z - cz) / rz;
-  return Math.sqrt(dx * dx + dz * dz) + (fbm(x * 0.075, z * 0.075, seed, 3) - 0.5) * wobble;
+  return Math.sqrt(dx * dx + dz * dz) + (fbm(x * 0.07, z * 0.07, seed, 3) - 0.5) * wobble;
 }
 
 export class World {
@@ -54,7 +53,6 @@ export class World {
     this.height = WORLD.H;
     this.depth = WORLD.D;
     this.data = new Uint8Array(this.width * this.height * this.depth);
-    this.heightMap = new Int16Array(this.width * this.depth).fill(-1);
     this.chunks = new Map();
     this.dirty = new Set();
     this.loose = new Set();
@@ -96,17 +94,21 @@ export class World {
 
   /** True when the player's body would collide here. */
   isBlocking(x, y, z) {
-    return isSolid(this.get(x, y, z));
+    const id = this.get(x, y, z);
+    return id !== AIR && BLOCKS[id].solid;
   }
 
-  /** Write a block and mark its chunk (and a neighbour's, on a seam) for remeshing. */
-  set(x, y, z, id) {
+  /**
+   * Write a block and mark its chunk (and a neighbour's, on a seam) for remeshing. `track` opts a
+   * freshly placed sand block into the loose-sand simulation; world generation leaves it off.
+   */
+  set(x, y, z, id, track = false) {
     if (!this.inBounds(x, y, z)) return;
     this.data[(y * this.depth + z) * this.width + x] = id;
-    if (id === SAND) this.loose.add(`${x},${y},${z}`);
-    else this.loose.delete(`${x},${y},${z}`);
+    const key = `${x},${y},${z}`;
+    if (track && id === SAND) this.loose.add(key);
+    else this.loose.delete(key);
     this.markDirty(x, z);
-    if (y > this.heightMap[z * this.width + x]) this.heightMap[z * this.width + x] = y;
   }
 
   markDirty(x, z) {
@@ -156,7 +158,6 @@ export class World {
       }
       if (geo === null) return;
       const mesh = new THREE.Mesh(geo, material);
-      mesh.position.set(0, 0, 0);
       mesh.castShadow = shadows;
       mesh.receiveShadow = shadows;
       holder.group.add(mesh);
@@ -167,81 +168,31 @@ export class World {
     place('plants', geometry.plants, this.plantMaterial, false);
   }
 
-  /** The topmost solid block's y at x,z, or -1 off the island. */
+  /** The topmost solid block's y at x,z (leaves and plants ignored), or -1 off the isle. */
   surfaceY(x, z) {
     if (x < 0 || z < 0 || x >= this.width || z >= this.depth) return -1;
-    for (let y = this.height - 1; y >= 0; y -= 1) if (this.isOpaque(x, y, z) && this.get(x, y, z) !== LEAVES) return y;
+    for (let y = this.height - 1; y >= 0; y -= 1) {
+      const id = this.get(x, y, z);
+      if (id !== AIR && id !== LEAVES && BLOCKS[id].solid) return y;
+    }
     return -1;
   }
 
-  /** Raise `top` to a little ridge line so the island's silhouette is not a flat plate. */
-  columnDepth(x, z, field) {
-    const noise = fbm(x * 0.11 + 40, z * 0.11 - 20, this.seed + 9, 3);
-    return Math.round(4 + 9 * Math.pow(Math.max(0, 1 - field), 1.25) + noise * 3);
+  /** The lowest solid block's y at x,z (used to hang things under the sky isle), or -1. */
+  undersideY(x, z) {
+    if (x < 0 || z < 0 || x >= this.width || z >= this.depth) return -1;
+    for (let y = 0; y < this.height; y += 1) {
+      const id = this.get(x, y, z);
+      if (id !== AIR && BLOCKS[id].solid) return y;
+    }
+    return -1;
   }
 
-  /** Grow the whole world: ground island, sky island, drifting rocks, plants, trees and crystals. */
+  /** Grow the whole world: meadow island, sky island, drifting rocks, plants, trees and crystals. */
   generate() {
-    const { CX, CZ, GROUND_TOP, LAKE, WATER_Y } = WORLD;
-    const seed = this.seed;
-    const lakeDistance = (x, z) => Math.hypot(x - LAKE.x, z - LAKE.z);
-
-    // ---- the ground island
-    for (let z = 0; z < this.depth; z += 1) {
-      for (let x = 0; x < this.width; x += 1) {
-        const field = islandField(x, z, CX, CZ, 27, 23, seed);
-        if (field >= 1) continue;
-        const hill = 6.5 * Math.exp(-((x - (CX - 12)) ** 2 + (z - (CZ - 11)) ** 2) / 150)
-          + 3.2 * Math.exp(-((x - (CX + 15)) ** 2 + (z - (CZ + 9)) ** 2) / 120);
-        let top = GROUND_TOP + Math.round((fbm(x * 0.05, z * 0.05, seed + 3, 3) - 0.5) * 4 + hill * 0.55);
-        const lake = lakeDistance(x, z);
-        const basin = lake < LAKE.radius + 1
-          ? Math.round(2 + 6 * Math.pow(1 - lake / LAKE.radius, 0.8))
-          : lake < LAKE.radius + 3.5
-            ? Math.round(2 * (1 - (lake - LAKE.radius) / 3.5))
-            : 0;
-        top -= basin;
-        const depth = this.columnDepth(x, z, field);
-        const bottom = Math.max(2, top - depth);
-        const shore = field > 0.84 || lake < LAKE.radius + 2.2;
-        for (let y = bottom; y <= top; y += 1) {
-          let id = STONE;
-          if (y === top) id = shore ? SAND : GRASS;
-          else if (y > top - 3) id = DIRT;
-          this.data[(y * this.depth + z) * this.width + x] = id;
-        }
-        this.heightMap[z * this.width + x] = top;
-        if (top < WATER_Y && lake < LAKE.radius + 1) {
-          // The lake bed itself is sand and gravel, visible through the water.
-          this.data[(top * this.depth + z) * this.width + x] = SAND;
-        }
-      }
-    }
-
-    // ---- the upside-down sky island: flat sod underneath, a peak pointing at the clouds
-    for (let z = 0; z < this.depth; z += 1) {
-      for (let x = 0; x < this.width; x += 1) {
-        const field = islandField(x, z, SKY_ISLE.cx, SKY_ISLE.cz, SKY_ISLE.rx, SKY_ISLE.rz, seed + 31, 0.2);
-        if (field >= 1) continue;
-        const peak = Math.pow(1 - Math.min(1, field), 1.5);
-        const rough = (fbm(x * 0.13, z * 0.13, seed + 44, 3) - 0.5) * 3;
-        const top = SKY_ISLE.bottom + Math.max(2, Math.round(2 + peak * 11 + rough * peak));
-        for (let y = SKY_ISLE.bottom; y <= top; y += 1) {
-          let id = STONE;
-          if (y === SKY_ISLE.bottom) id = SKYGRASS;
-          else if (y < SKY_ISLE.bottom + 3) id = DIRT;
-          if (id === STONE && field > 0.32 && hash2(x, z * 3 + y, seed) > 0.972) id = CRYSTAL_ORE;
-          this.data[(y * this.depth + z) * this.width + x] = id;
-        }
-        this.heightMap[z * this.width + x] = Math.max(this.heightMap[z * this.width + x], top);
-        // A glowing seam at the rim of the underside, so the sky isle has a warm edge.
-        if (field > 0.72 && field < 0.9 && hash2(x, z, seed + 5) > 0.9) {
-          this.data[(SKY_ISLE.bottom * this.depth + z) * this.width + x] = EMBER;
-        }
-      }
-    }
-
-    const rng = makeRng(seed);
+    this.growMeadow();
+    this.growSkyIsle();
+    const rng = makeRng(this.seed);
     this.scatterPlants(rng);
     this.growTrees(rng);
     this.growHangingTrees(rng);
@@ -249,53 +200,138 @@ export class World {
     this.placeCrystals();
   }
 
+  /** The meadow island: rolling grass on top, a bowl of basalt underneath, a lake in its basin. */
+  growMeadow() {
+    const { CX, CZ, GROUND_TOP, LAKE } = WORLD;
+    const seed = this.seed;
+    const rx = 27;
+    const rz = 22;
+
+    for (let z = 0; z < this.depth; z += 1) {
+      for (let x = 0; x < this.width; x += 1) {
+        const field = islandField(x, z, CX, CZ, rx, rz, seed, 0.18);
+        if (field >= 0.99) continue;
+        const inner = clamp(1 - field, 0, 1);
+
+        // Rolling ground: broad hills, a finer ripple, and a slight dip toward the coast.
+        const hills = (fbm(x * 0.045, z * 0.045, seed + 3, 3) - 0.5) * 4.6
+          + (fbm(x * 0.14, z * 0.14, seed + 11, 2) - 0.5) * 1.4;
+        let top = GROUND_TOP + Math.round(hills) - Math.round(Math.pow(field, 3) * 3);
+
+        // The lake: a shallow sandy basin scooped out of the middle-west of the isle.
+        const lakeDistance = Math.hypot(x - LAKE.x, z - LAKE.z);
+        let shore = false;
+        if (lakeDistance < LAKE.radius + 3) {
+          const scoop = 1 - lakeDistance / (LAKE.radius + 3);
+          top -= Math.round(scoop * 6.5);
+          shore = lakeDistance < LAKE.radius + 3.2;
+        }
+        if (field > 0.86) shore = true;
+
+        // The underside: thick in the middle, thinning to a ragged lip at the shore.
+        const depth = Math.round(4 + 15 * Math.pow(inner, 0.9)
+          + (fbm(x * 0.19, z * 0.19, seed + 21, 2) - 0.5) * 5 * inner);
+        const bottom = Math.max(3, top - depth);
+
+        for (let y = bottom; y <= top; y += 1) {
+          let id = STONE;
+          if (y === top) id = shore ? SAND : GRASS;
+          else if (y > top - 4) id = DIRT;
+          this.data[(y * this.depth + z) * this.width + x] = id;
+        }
+      }
+    }
+  }
+
+  /** The sky island: a flat sod ceiling to walk on after a flip, and a rocky crown hanging above it. */
+  growSkyIsle() {
+    const seed = this.seed + 31;
+    const { bottom } = SKY_ISLE;
+
+    for (let z = 0; z < this.depth; z += 1) {
+      for (let x = 0; x < this.width; x += 1) {
+        const field = islandField(x, z, SKY_ISLE.cx, SKY_ISLE.cz, SKY_ISLE.rx, SKY_ISLE.rz, seed, 0.22);
+        if (field >= 0.99) continue;
+        const inner = clamp(1 - field, 0, 1);
+        const rough = (fbm(x * 0.16, z * 0.16, seed + 9, 3) - 0.5) * 4;
+        const crown = Math.round(2 + Math.pow(inner, 1.15) * 13 + rough * inner);
+        const top = bottom + Math.max(2, crown);
+
+        for (let y = bottom; y <= top; y += 1) {
+          let id = STONE;
+          if (y === bottom) id = SKYGRASS;
+          else if (y < bottom + 3) id = DIRT;
+          if (id === STONE && field > 0.3 && hash2(x, z * 3 + y, seed) > 0.975) id = CRYSTAL_ORE;
+          this.data[(y * this.depth + z) * this.width + x] = id;
+        }
+
+        // A glowing ember seam around the rim of the ceiling, so its edge reads from below.
+        if (field > 0.74 && field < 0.93 && hash2(x, z, seed + 5) > 0.82) {
+          this.data[(bottom * this.depth + z) * this.width + x] = EMBER;
+        }
+
+        // Hanging rock spurs just outside the walkable rim: silhouette, not an obstacle.
+        if (field > 0.56 && field < 0.86 && hash2(x, z, seed + 77) > 0.955) {
+          const length = 2 + Math.floor(hash2(x, z, seed + 79) * 4);
+          for (let d = 1; d <= length; d += 1) {
+            if (this.get(x, bottom - d, z) !== AIR) break;
+            this.data[((bottom - d) * this.depth + z) * this.width + x] = d === length ? DIRT : STONE;
+          }
+        }
+      }
+    }
+  }
+
   /** Flowers and reeds over the meadow, each one only on a free patch of grass. */
   scatterPlants(rng) {
     const { CX, CZ, LAKE } = WORLD;
-    for (let i = 0; i < 420; i += 1) {
+    for (let i = 0; i < 620; i += 1) {
       const x = CX - 26 + Math.floor(rng() * 53);
-      const z = CZ - 22 + Math.floor(rng() * 45);
-      const field = islandField(x, z, CX, CZ, 27, 23, this.seed);
-      if (field > 0.8) continue;
+      const z = CZ - 21 + Math.floor(rng() * 43);
+      const field = islandField(x, z, CX, CZ, 27, 22, this.seed);
+      if (field > 0.84) continue;
       if (Math.hypot(x - LAKE.x, z - LAKE.z) < LAKE.radius + 1) continue;
       const top = this.surfaceY(x, z);
       if (top < 0 || this.get(x, top, z) !== GRASS || this.get(x, top + 1, z) !== AIR) continue;
       const roll = rng();
-      const plant = roll < 0.24 ? FLOWER_RED : roll < 0.46 ? FLOWER_BLUE : TUFT;
+      const plant = roll < 0.22 ? FLOWER_RED : roll < 0.44 ? FLOWER_BLUE : TUFT;
       this.data[((top + 1) * this.depth + z) * this.width + x] = plant;
     }
   }
 
-  /** Trunks with a leafy crown, standing clear of the lake and the shore. */
+  /** Trunks with a leafy crown, standing clear of the lake, the shore and the crystal pedestals. */
   growTrees(rng) {
     const { CX, CZ, LAKE } = WORLD;
+    const kept = [];
     let planted = 0;
-    for (let attempt = 0; attempt < 400 && planted < 15; attempt += 1) {
-      const x = CX - 22 + Math.floor(rng() * 45);
+    for (let attempt = 0; attempt < 700 && planted < 16; attempt += 1) {
+      const x = CX - 23 + Math.floor(rng() * 47);
       const z = CZ - 19 + Math.floor(rng() * 39);
-      const field = islandField(x, z, CX, CZ, 27, 23, this.seed);
-      if (field > 0.72) continue;
+      const field = islandField(x, z, CX, CZ, 27, 22, this.seed);
+      if (field > 0.74) continue;
       if (Math.hypot(x - LAKE.x, z - LAKE.z) < LAKE.radius + 4) continue;
+      if (kept.some(([tx, tz]) => Math.hypot(tx - x, tz - z) < 7)) continue;
       const top = this.surfaceY(x, z);
       if (top < 0 || this.get(x, top, z) !== GRASS) continue;
       if (this.get(x, top + 1, z) !== AIR) continue;
       const trunk = randInt(rng, 4, 6);
       for (let h = 1; h <= trunk; h += 1) this.set(x, top + h, z, LOG);
-      this.leafBlob(x, top + trunk + 1, z, 2.4 + rng() * 0.6, rng);
+      this.leafBlob(x, top + trunk + 1, z, 2.5 + rng() * 0.7, rng);
+      kept.push([x, z]);
       planted += 1;
     }
   }
 
-  /** Trees growing down from the sky isle's underside: they read as upside-down from the ground. */
+  /** Trees growing down from the sky island's ceiling: from the meadow they read as upside-down. */
   growHangingTrees(rng) {
-    const spots = [[-11, 3], [9, 6], [1, -9], [-4, 8]];
+    const spots = [[-10, 4], [8, 5], [2, -8], [-5, 7], [11, -6]];
     for (const [ox, oz] of spots) {
       const x = SKY_ISLE.cx + ox;
       const z = SKY_ISLE.cz + oz;
       if (this.get(x, SKY_ISLE.bottom, z) !== SKYGRASS) continue;
       const trunk = randInt(rng, 3, 5);
       for (let h = 1; h <= trunk; h += 1) this.set(x, SKY_ISLE.bottom - h, z, LOG);
-      this.leafBlob(x, SKY_ISLE.bottom - trunk - 1, z, 2.3 + rng() * 0.5, rng);
+      this.leafBlob(x, SKY_ISLE.bottom - trunk - 1, z, 2.4 + rng() * 0.6, rng);
     }
   }
 
@@ -306,7 +342,7 @@ export class World {
       for (let dz = -r; dz <= r; dz += 1) {
         for (let dx = -r; dx <= r; dx += 1) {
           const d = Math.sqrt(dx * dx + dy * dy * 1.35 + dz * dz);
-          if (d > radius - rng() * 0.35) continue;
+          if (d > radius - rng() * 0.4) continue;
           const x = cx + dx;
           const y = cy + dy;
           const z = cz + dz;
@@ -317,87 +353,92 @@ export class World {
     }
   }
 
-  /** Three little grass-capped rocks drifting between the two islands, for silhouette and depth. */
+  /** Small grass-capped rocks drifting between the two islands, for silhouette and depth. */
   addDriftingRocks(rng) {
     const rocks = [
-      { x: WORLD.CX - 30, y: 41, z: WORLD.CZ + 18, r: 4.2 },
-      { x: WORLD.CX + 28, y: 47, z: WORLD.CZ + 20, r: 3.4 },
-      { x: WORLD.CX + 24, y: 34, z: WORLD.CZ - 26, r: 4.8 },
+      { x: WORLD.CX - 26, y: 42, z: WORLD.CZ + 16, r: 4.6 },
+      { x: WORLD.CX + 26, y: 48, z: WORLD.CZ + 19, r: 3.6 },
+      { x: WORLD.CX + 22, y: 35, z: WORLD.CZ - 24, r: 5.0 },
+      { x: WORLD.CX - 30, y: 33, z: WORLD.CZ - 14, r: 3.2 },
     ];
     for (const rock of rocks) {
       const r = rock.r;
-      for (let dy = -Math.ceil(r); dy <= Math.ceil(r); dy += 1) {
-        for (let dz = -Math.ceil(r); dz <= Math.ceil(r); dz += 1) {
-          for (let dx = -Math.ceil(r); dx <= Math.ceil(r); dx += 1) {
-            const dist = Math.sqrt(dx * dx + (dy * 1.5) ** 2 + dz * dz);
-            if (dist > r - rng() * 0.8) continue;
+      const reach = Math.ceil(r);
+      for (let dy = -reach; dy <= reach; dy += 1) {
+        for (let dz = -reach; dz <= reach; dz += 1) {
+          for (let dx = -reach; dx <= reach; dx += 1) {
+            const dist = Math.sqrt(dx * dx + (dy * 1.35) ** 2 + dz * dz);
+            if (dist > r - rng() * 0.9) continue;
             const x = Math.round(rock.x + dx);
             const y = Math.round(rock.y + dy);
             const z = Math.round(rock.z + dz);
             if (this.get(x, y, z) !== AIR) continue;
-            const id = dy > r * 0.7 ? GRASS : dy > r * 0.2 ? DIRT : STONE;
+            const id = dy >= r * 0.55 ? GRASS : dy > r * 0.1 ? DIRT : STONE;
             this.data[(y * this.depth + z) * this.width + x] = id;
           }
         }
       }
-      // A tuft or bloom perched on top of the rock.
       const top = this.surfaceY(Math.round(rock.x), Math.round(rock.z));
       if (top > 0 && this.get(Math.round(rock.x), top + 1, Math.round(rock.z)) === AIR) {
-        this.data[((top + 1) * this.depth + Math.round(rock.z)) * this.width + Math.round(rock.x)] = rng() > 0.5 ? TUFT : FLOWER_BLUE;
+        this.data[((top + 1) * this.depth + Math.round(rock.z)) * this.width + Math.round(rock.x)] =
+          rng() > 0.5 ? TUFT : FLOWER_BLUE;
       }
     }
   }
 
-  /** Seed the six sky-crystals: three on the ground isle, three under the sky isle. */
+  /** Seed the six sky-crystals: three on meadow pedestals, three hanging under the sky isle. */
   placeCrystals() {
-    const { CX, CZ, LAKE } = WORLD;
+    const { CX, CZ } = WORLD;
     const groundSpots = [
-      [CX - 15, CZ - 8],
-      [CX + 16, CZ + 2],
-      [CX + 2, CZ + 15],
+      [CX - 14, CZ - 8],
+      [CX + 16, CZ + 4],
+      [CX - 2, CZ + 15],
     ];
     for (const [x, z] of groundSpots) {
       const top = this.surfaceY(x, z);
       if (top < 0) continue;
-      // A pedestal of basalt with an ember core, so a crystal is a landmark from across the isle.
+      // A basalt plinth with an ember core, so a crystal is a landmark from across the isle.
       for (let dx = -1; dx <= 1; dx += 1) {
         for (let dz = -1; dz <= 1; dz += 1) {
-          if (Math.abs(dx) === 1 && Math.abs(dz) === 1) continue;
           this.set(x + dx, top + 1, z + dz, STONE);
         }
       }
       this.set(x, top + 1, z, EMBER);
       this.set(x, top + 2, z, PLANK);
-      this.crystals.push({ x: x + 0.5, y: top + 3.2, z: z + 0.5, home: { x: x + 0.5, y: top + 3.2, z: z + 0.5 }, taken: false, sky: false, phase: x * 0.7 + z * 0.3 });
+      this.set(x, top + 3, z, EMBER);
+      this.crystals.push({
+        x: x + 0.5,
+        y: top + 4.1,
+        z: z + 0.5,
+        taken: false,
+        sky: false,
+        phase: x * 0.7 + z * 0.3,
+      });
     }
+
     const skySpots = [
       [SKY_ISLE.cx + 6, SKY_ISLE.cz - 3],
       [SKY_ISLE.cx - 7, SKY_ISLE.cz + 2],
       [SKY_ISLE.cx + 1, SKY_ISLE.cz + 8],
     ];
     for (const [x, z] of skySpots) {
+      // A glowing vein in the ceiling right above each hanging crystal.
+      this.set(x, SKY_ISLE.bottom, z, CRYSTAL_ORE);
       this.crystals.push({
         x: x + 0.5,
-        y: SKY_ISLE.bottom - 1.1,
+        y: SKY_ISLE.bottom - 1.15,
         z: z + 0.5,
-        home: { x: x + 0.5, y: SKY_ISLE.bottom - 1.1, z: z + 0.5 },
         taken: false,
         sky: true,
         phase: x * 0.5 + z * 0.9,
       });
     }
-    // A crystal vein right above each sky crystal, so the underside glows where they hang.
-    for (const crystal of this.crystals) {
-      if (!crystal.sky) continue;
-      this.set(Math.floor(crystal.x), SKY_ISLE.bottom, Math.floor(crystal.z), CRYSTAL_ORE);
-    }
-    void LAKE;
   }
 
   /** Move every loose sand block one cell the way gravity points, if the cell ahead is free. */
   tickLoose(dt, gravitySign) {
     this.fallTimer += dt;
-    if (this.fallTimer < 0.13 || this.loose.size === 0) return false;
+    if (this.fallTimer < 0.12 || this.loose.size === 0) return false;
     this.fallTimer = 0;
     let moved = false;
     const dir = gravitySign;
@@ -409,10 +450,10 @@ export class World {
         continue;
       }
       const ahead = this.get(x, y + dir, z);
-      if (ahead !== AIR && ahead !== TUFT && ahead !== FLOWER_RED && ahead !== FLOWER_BLUE) continue;
+      if (ahead !== AIR) continue;
       this.data[(y * this.depth + z) * this.width + x] = AIR;
-      this.loose.delete(`${x},${y},${z}`);
-      this.set(x, y + dir, z, SAND);
+      this.markDirty(x, z);
+      this.set(x, y + dir, z, SAND, true);
       moved = true;
     }
     return moved;

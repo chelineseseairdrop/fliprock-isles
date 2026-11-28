@@ -1,18 +1,19 @@
 // Turns one chunk of the voxel grid into merged buffer geometry: one mesh for the lit blocks, one for
 // the glowing blocks and one for the crossed plant sprites. Faces between two solid blocks are dropped,
 // and each visible face gets per-vertex ambient occlusion from the blocks around it, so the terrain
-// reads as sculpted ground instead of flat cubes.
+// reads as sculpted ground instead of flat cubes. Vertices are local to the chunk, which is placed at
+// its own origin by the world, so a chunk mesh is small and easy to cull.
 import * as THREE from 'three';
 import { AIR, BLOCKS, CHUNK } from './config.js';
 import { hash2 } from './rng.js';
 
-// Each face: outward normal, the two axes that span it, its four corners in counter-clockwise order seen
-// from outside, and which of the block's three tiles it wears.
+// Each face: outward normal, the two axes that span it, a base shade, its four corners in
+// counter-clockwise order seen from outside (with their u,v in the tile), and which tile it wears.
 const FACES = [
   {
     normal: [1, 0, 0],
     axes: [1, 2],
-    shade: 0.8,
+    shade: 0.88,
     tile: 'side',
     corners: [
       [1, 0, 1, 0, 0],
@@ -24,7 +25,7 @@ const FACES = [
   {
     normal: [-1, 0, 0],
     axes: [1, 2],
-    shade: 0.87,
+    shade: 0.82,
     tile: 'side',
     corners: [
       [0, 0, 0, 0, 0],
@@ -48,7 +49,7 @@ const FACES = [
   {
     normal: [0, -1, 0],
     axes: [0, 2],
-    shade: 0.5,
+    shade: 0.74,
     tile: 'bottom',
     corners: [
       [0, 0, 0, 0, 0],
@@ -60,7 +61,7 @@ const FACES = [
   {
     normal: [0, 0, 1],
     axes: [0, 1],
-    shade: 0.74,
+    shade: 0.92,
     tile: 'side',
     corners: [
       [0, 0, 1, 0, 0],
@@ -72,7 +73,7 @@ const FACES = [
   {
     normal: [0, 0, -1],
     axes: [0, 1],
-    shade: 0.9,
+    shade: 0.78,
     tile: 'side',
     corners: [
       [1, 0, 0, 0, 0],
@@ -83,16 +84,16 @@ const FACES = [
   },
 ];
 
-// Ambient occlusion, brightest to darkest.
-const AO_STEPS = [0.48, 0.66, 0.84, 1.0];
-// How much each face's brightness is tinted toward the sun's warm side.
+/** Ambient occlusion, brightest to darkest: four levels per vertex. */
+const AO_STEPS = [0.56, 0.73, 0.88, 1.0];
+/** How each face's brightness is tinted: the sun's warm side, the cool shade side. */
 const TINTS = [
-  [1.0, 0.99, 0.96],
-  [0.97, 0.98, 1.0],
+  [1.0, 0.98, 0.93],
+  [0.95, 0.98, 1.0],
   [1.0, 1.0, 1.0],
-  [0.92, 0.94, 1.0],
-  [0.99, 1.0, 1.0],
-  [0.96, 0.97, 1.0],
+  [0.92, 0.96, 1.0],
+  [1.0, 0.99, 0.97],
+  [0.96, 0.98, 1.0],
 ];
 
 /** A growable pile of vertices and triangles for one kind of block. */
@@ -106,14 +107,14 @@ class MeshBuilder {
     this.vertexCount = 0;
   }
 
-  /** Append one quad: four [x,y,z,u,v] corners and a vertex colour. */
-  quad(corners, normal, shade, tint, uvBox, colorScale, ao) {
+  /** Append one quad: four [x,y,z,u,v] corners, a normal, brightness, tint, tile and AO levels. */
+  quad(corners, normal, shade, tint, tile, colorScale, ao) {
     const base = this.vertexCount;
     for (let i = 0; i < 4; i += 1) {
       const c = corners[i];
       this.positions.push(c[0], c[1], c[2]);
       this.normals.push(normal[0], normal[1], normal[2]);
-      this.uvs.push(uvBox.u0 + (uvBox.u1 - uvBox.u0) * c[3], uvBox.v0 + (uvBox.v1 - uvBox.v0) * c[4]);
+      this.uvs.push(tile.u0 + (tile.u1 - tile.u0) * c[3], tile.v0 + (tile.v1 - tile.v0) * c[4]);
       const b = shade * (ao === null ? 1 : AO_STEPS[ao[i]]) * colorScale;
       this.colors.push(b * tint[0], b * tint[1], b * tint[2]);
     }
@@ -135,7 +136,7 @@ class MeshBuilder {
   }
 }
 
-/** The AO level for one corner of a face, from the three blocks around it in the face's outer cell. */
+/** The AO level of one corner, from the three blocks around it in the face's outer cell. */
 function cornerOcclusion(world, x, y, z, face, corner) {
   const n = face.normal;
   const ax = face.axes[0];
@@ -143,55 +144,51 @@ function cornerOcclusion(world, x, y, z, face, corner) {
   const nx = x + n[0];
   const ny = y + n[1];
   const nz = z + n[2];
-  const d1 = corner[ax] === 0 ? -1 : 1;
-  const d2 = corner[az] === 0 ? -1 : 1;
-  const offset = (axis, d) => {
-    if (axis === 0) return [d, 0, 0];
-    if (axis === 1) return [0, d, 0];
-    return [0, 0, d];
-  };
-  const o1 = offset(ax, d1);
-  const o2 = offset(az, d2);
-  const side1 = world.isOpaque(nx + o1[0], ny + o1[1], nz + o1[2]) ? 1 : 0;
-  const side2 = world.isOpaque(nx + o2[0], ny + o2[1], nz + o2[2]) ? 1 : 0;
-  if (side1 === 1 && side2 === 1) return 0;
-  const cornerOccluded = world.isOpaque(nx + o1[0] + o2[0], ny + o1[1] + o2[1], nz + o1[2] + o2[2]) ? 1 : 0;
-  return 3 - (side1 + side2 + cornerOccluded);
+  const da = corner[ax] === 0 ? -1 : 1;
+  const db = corner[az] === 0 ? -1 : 1;
+  const oax = ax === 0 ? [da, 0, 0] : ax === 1 ? [0, da, 0] : [0, 0, da];
+  const oaz = az === 0 ? [db, 0, 0] : az === 1 ? [0, db, 0] : [0, 0, db];
+  const side1 = world.isOpaque(nx + oax[0], ny + oax[1], nz + oax[2]) ? 1 : 0;
+  if (side1 === 1 && world.isOpaque(nx + oaz[0], ny + oaz[1], nz + oaz[2])) return 0;
+  const side2 = world.isOpaque(nx + oaz[0], ny + oaz[1], nz + oaz[2]) ? 1 : 0;
+  const both = world.isOpaque(
+    nx + oax[0] + oaz[0],
+    ny + oax[1] + oaz[1],
+    nz + oax[2] + oaz[2],
+  ) ? 1 : 0;
+  return 3 - (side1 + side2 + both);
 }
 
-/** Add the two crossed quads of a plant block at x,y,z. */
-function addPlant(plants, world, x, y, z, id, uvBox, tint) {
-  const scale = 1.0;
-  const low = 0.12;
-  const high = 0.88;
-  const normal = [0, 1, 0];
+/** Add the two crossed quads of a plant block, local to the chunk. */
+function addPlant(plants, lx, y, lz, tile, tint) {
+  const low = 0.14;
+  const high = 0.86;
   const planes = [
     [
-      [low, 0, 0.5, 0, 0],
-      [high, 0, 0.5, 1, 0],
-      [high, 1, 0.5, 1, 1],
-      [low, 1, 0.5, 0, 1],
+      [lx + low, y, lz + 0.5, 0, 0],
+      [lx + high, y, lz + 0.5, 1, 0],
+      [lx + high, y + 1, lz + 0.5, 1, 1],
+      [lx + low, y + 1, lz + 0.5, 0, 1],
     ],
     [
-      [0.5, 0, high, 0, 0],
-      [0.5, 0, low, 1, 0],
-      [0.5, 1, low, 1, 1],
-      [0.5, 1, high, 0, 1],
+      [lx + 0.5, y, lz + high, 0, 0],
+      [lx + 0.5, y, lz + low, 1, 0],
+      [lx + 0.5, y + 1, lz + low, 1, 1],
+      [lx + 0.5, y + 1, lz + high, 0, 1],
     ],
   ];
   for (const plane of planes) {
     const base = plants.vertexCount;
     for (const c of plane) {
-      plants.positions.push(x + c[0], y + c[1] * scale, z + c[2]);
+      plants.positions.push(c[0], c[1], c[2]);
+      // Plant quads face up so the sun lights their tops and the sky fill keeps them alive.
       plants.normals.push(0, 1, 0);
-      plants.uvs.push(uvBox.u0 + (uvBox.u1 - uvBox.u0) * c[3], uvBox.v0 + (uvBox.v1 - uvBox.v0) * c[4]);
-      // Plants keep a little of the daylight so they never read as black when the sun is behind them.
-      plants.colors.push(0.92 * tint[0], 0.92 * tint[1], 0.92 * tint[2]);
+      plants.uvs.push(tile.u0 + (tile.u1 - tile.u0) * c[3], tile.v0 + (tile.v1 - tile.v0) * c[4]);
+      plants.colors.push(tint[0], tint[1], tint[2]);
     }
     plants.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
     plants.vertexCount += 4;
   }
-  void normal;
 }
 
 /**
@@ -204,26 +201,47 @@ export function meshChunk(world, chunkX, chunkZ, uv) {
   const plants = new MeshBuilder();
   const x0 = chunkX * CHUNK;
   const z0 = chunkZ * CHUNK;
+  const height = world.height;
+
+  // Only walk the band of the column that holds blocks: most of a chunk is empty air.
+  let low = height;
+  let high = -1;
+  for (let z = z0; z < z0 + CHUNK; z += 1) {
+    for (let x = x0; x < x0 + CHUNK; x += 1) {
+      for (let y = 0; y < height; y += 1) {
+        if (world.get(x, y, z) === AIR) continue;
+        if (y < low) low = y;
+        if (y > high) high = y;
+        break;
+      }
+      for (let y = height - 1; y >= 0; y -= 1) {
+        if (world.get(x, y, z) === AIR) continue;
+        if (y > high) high = y;
+        if (y < low) low = y;
+        break;
+      }
+    }
+  }
+  if (high < 0) return { solid: null, glow: null, plants: null };
 
   for (let z = z0; z < z0 + CHUNK; z += 1) {
     for (let x = x0; x < x0 + CHUNK; x += 1) {
-      for (let y = 0; y < world.height; y += 1) {
+      for (let y = low; y <= high; y += 1) {
         const id = world.get(x, y, z);
         if (id === AIR) continue;
         const def = BLOCKS[id];
+        const lx = x - x0;
+        const lz = z - z0;
         if (def.plant === true) {
-          const uvBox = uv(def.tile.top);
-          addPlant(plants, world, x, y, z, id, uvBox, TINTS[2]);
+          addPlant(plants, lx, y, lz, uv(def.tile.top), [0.99, 1.0, 0.93]);
           continue;
         }
         const builder = def.glow ? glow : solid;
-        const colorScale = 0.94 + hash2(x * 7 + y * 13, z * 5 + y * 3, 91) * 0.12;
+        const colorScale = 0.95 + hash2(x * 7 + y * 13, z * 5 + y * 3, 91) * 0.1;
         for (let f = 0; f < FACES.length; f += 1) {
           const face = FACES[f];
-          const neighbour = world.get(x + face.normal[0], y + face.normal[1], z + face.normal[2]);
           if (world.isOpaque(x + face.normal[0], y + face.normal[1], z + face.normal[2])) continue;
-          void neighbour;
-          const uvBox = uv(def.tile[face.tile]);
+          const tile = uv(def.tile[face.tile]);
           const ao = def.glow
             ? null
             : [
@@ -232,8 +250,21 @@ export function meshChunk(world, chunkX, chunkZ, uv) {
                 cornerOcclusion(world, x, y, z, face, face.corners[2]),
                 cornerOcclusion(world, x, y, z, face, face.corners[3]),
               ];
-          const corners = face.corners.map((c) => [x + c[0], y + c[1], z + c[2], c[3], c[4]]);
-          builder.quad(corners, face.normal, face.shade, TINTS[f], uvBox, colorScale, ao);
+          const c = face.corners;
+          builder.quad(
+            [
+              [lx + c[0][0], y + c[0][1], lz + c[0][2], c[0][3], c[0][4]],
+              [lx + c[1][0], y + c[1][1], lz + c[1][2], c[1][3], c[1][4]],
+              [lx + c[2][0], y + c[2][1], lz + c[2][2], c[2][3], c[2][4]],
+              [lx + c[3][0], y + c[3][1], lz + c[3][2], c[3][3], c[3][4]],
+            ],
+            face.normal,
+            face.shade,
+            TINTS[f],
+            tile,
+            colorScale,
+            ao,
+          );
         }
       }
     }

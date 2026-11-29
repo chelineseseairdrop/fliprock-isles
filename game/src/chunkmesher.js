@@ -1,163 +1,102 @@
-// Turns one chunk of the voxel grid into merged buffer geometry: one mesh for the lit blocks, one for
-// glowing blocks and one for the crossed plant sprites. Faces between two opaque blocks are dropped,
-// and each visible face carries per-vertex ambient occlusion from the blocks around it, so the terrain
-// reads as sculpted ground instead of flat cubes. Vertices stay local to the chunk, which the world
-// places at its own origin, so every chunk mesh stays small and cheap to cull.
+// Turns a CHUNK x CHUNK column of the voxel grid into three merged meshes: solid blocks, glowing
+// blocks and plants. It runs per chunk, so only the blocks that changed need remeshing. Faces hidden
+// by opaque neighbours are culled, and each block carries a vertex colour from its own texture tile.
 import * as THREE from 'three';
-import { AIR, BLOCKS, CHUNK } from './config.js';
-import { hash2 } from './rng.js';
+import {
+  AIR,
+  BLOCKS,
+  CHUNK,
+  EMBER,
+  FLOWER_BLUE,
+  FLOWER_RED,
+  LEAVES,
+  TUFT,
+} from './config.js';
 
-// Each face: outward normal, the two axes that span it, a base shade, which tile it wears, and its
-// four corners in counter-clockwise order seen from outside, each with its u,v within the tile.
-const FACES = [
-  {
-    normal: [1, 0, 0],
-    axes: [1, 2],
-    shade: 0.88,
-    tile: 'side',
-    corners: [
-      [1, 0, 1, 0, 0],
-      [1, 0, 0, 1, 0],
-      [1, 1, 0, 1, 1],
-      [1, 1, 1, 0, 1],
-    ],
-  },
-  {
-    normal: [-1, 0, 0],
-    axes: [1, 2],
-    shade: 0.82,
-    tile: 'side',
-    corners: [
-      [0, 0, 0, 0, 0],
-      [0, 0, 1, 1, 0],
-      [0, 1, 1, 1, 1],
-      [0, 1, 0, 0, 1],
-    ],
-  },
-  {
-    normal: [0, 1, 0],
-    axes: [0, 2],
-    shade: 1.0,
-    tile: 'top',
-    corners: [
-      [0, 1, 1, 0, 1],
-      [1, 1, 1, 1, 1],
-      [1, 1, 0, 1, 0],
-      [0, 1, 0, 0, 0],
-    ],
-  },
-  {
-    normal: [0, -1, 0],
-    axes: [0, 2],
-    shade: 0.74,
-    tile: 'bottom',
-    corners: [
-      [0, 0, 0, 0, 0],
-      [1, 0, 0, 1, 0],
-      [1, 0, 1, 1, 1],
-      [0, 0, 1, 0, 1],
-    ],
-  },
-  {
-    normal: [0, 0, 1],
-    axes: [0, 1],
-    shade: 0.92,
-    tile: 'side',
-    corners: [
-      [0, 0, 1, 0, 0],
-      [1, 0, 1, 1, 0],
-      [1, 1, 1, 1, 1],
-      [0, 1, 1, 0, 1],
-    ],
-  },
-  {
-    normal: [0, 0, -1],
-    axes: [0, 1],
-    shade: 0.78,
-    tile: 'side',
-    corners: [
-      [1, 0, 0, 0, 0],
-      [0, 0, 0, 1, 0],
-      [0, 1, 0, 1, 1],
-      [1, 1, 0, 0, 1],
-    ],
-  },
+const UP = 0;
+const DOWN = 1;
+const NORTH = 2;
+const SOUTH = 3;
+const WEST = 4;
+const EAST = 5;
+
+const NORMALS = [
+  [0, 1, 0],
+  [0, -1, 0],
+  [0, 0, -1],
+  [0, 0, 1],
+  [-1, 0, 0],
+  [1, 0, 0],
 ];
 
-/** Ambient occlusion, darkest to brightest: four levels a vertex can take. */
-const AO_STEPS = [0.56, 0.73, 0.88, 1.0];
-/** How each face's brightness is tinted: the sun's warm side, the cool shade side. */
-const TINTS = [
-  [1.0, 0.98, 0.93],
-  [0.95, 0.98, 1.0],
-  [1.0, 1.0, 1.0],
-  [0.92, 0.96, 1.0],
-  [1.0, 0.99, 0.97],
-  [0.96, 0.98, 1.0],
+const POSITIONS = [
+  // UP
+  [0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1],
+  // DOWN
+  [0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0],
+  // NORTH (z-)
+  [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0],
+  // SOUTH (z+)
+  [0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1],
+  // WEST (x-)
+  [0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1],
+  // EAST (x+)
+  [1, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0],
 ];
-/** The two quads of a plant, as fractions of its cell: a slight sway, so a meadow is not printed. */
-const PLANT_LOW = 0.14;
-const PLANT_HIGH = 0.86;
 
-/** A growable pile of vertices and triangles for one kind of block. */
+const UVS = [
+  [0, 1, 1, 1, 1, 0, 0, 0],
+  [0, 1, 1, 1, 1, 0, 0, 0],
+  [0, 1, 1, 1, 1, 0, 0, 0],
+  [0, 1, 1, 1, 1, 0, 0, 0],
+  [0, 1, 1, 1, 1, 0, 0, 0],
+  [0, 1, 1, 1, 1, 0, 0, 0],
+];
+
+/** Is this id a plant that renders as a crossed billboard? */
+function isPlant(id) {
+  return id === TUFT || id === FLOWER_RED || id === FLOWER_BLUE;
+}
+
+/** Is this id a glowing block that should use the glow material? */
+function isGlowing(id) {
+  return id === EMBER;
+}
+
+/** Does the block hide the face of its neighbour? */
+function isOpaque(world, x, y, z) {
+  return world.isOpaque(x, y, z);
+}
+
+/** A merged mesh's vertex arrays, grown one face at a time. */
 class MeshBuilder {
   constructor() {
     this.positions = [];
     this.normals = [];
     this.uvs = [];
     this.colors = [];
-    this.indices = [];
-    this.vertexCount = 0;
   }
 
-  /** Append one quad: four [x,y,z,u,v] corners, a normal, brightness, tint, tile and AO levels. */
-  quad(corners, normal, shade, tint, tile, colorScale, ao) {
-    const base = this.vertexCount;
+  /** Add one 12-number face (4 corners x 3), carrying the block's tile colour. */
+  pushFace(face, x, y, z, color) {
+    const pos = POSITIONS[face];
+    const uv = UVS[face];
+    const norm = NORMALS[face];
+    const base = this.positions.length / 3;
     for (let i = 0; i < 4; i += 1) {
-      const c = corners[i];
-      this.positions.push(c[0], c[1], c[2]);
-      this.normals.push(normal[0], normal[1], normal[2]);
-      this.uvs.push(tile.u0 + (tile.u1 - tile.u0) * c[3], tile.v0 + (tile.v1 - tile.v0) * c[4]);
-      const b = shade * (ao === null ? 1 : AO_STEPS[ao[i]]) * colorScale;
-      this.colors.push(b * tint[0], b * tint[1], b * tint[2]);
+      this.positions.push(x + pos[i * 3], y + pos[i * 3 + 1], z + pos[i * 3 + 2]);
+      this.normals.push(norm[0], norm[1], norm[2]);
+      this.uvs.push(uv[i * 2], uv[i * 2 + 1]);
+      this.colors.push(color.r, color.g, color.b);
     }
+    // Two triangles make the quad, in a fixed winding.
+    this.indices = this.indices || [];
     this.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
-    this.vertexCount += 4;
   }
 
-  /** Append two crossed quads: a plant sprite standing in its cell. */
-  plant(lx, y, lz, tile, tint) {
-    const planes = [
-      [
-        [lx + PLANT_LOW, y, lz + 0.5, 0, 0],
-        [lx + PLANT_HIGH, y, lz + 0.5, 1, 0],
-        [lx + PLANT_HIGH, y + 1, lz + 0.5, 1, 1],
-        [lx + PLANT_LOW, y + 1, lz + 0.5, 0, 1],
-      ],
-      [
-        [lx + 0.5, y, lz + PLANT_HIGH, 0, 0],
-        [lx + 0.5, y, lz + PLANT_LOW, 1, 0],
-        [lx + 0.5, y + 1, lz + PLANT_LOW, 1, 1],
-        [lx + 0.5, y + 1, lz + PLANT_HIGH, 0, 1],
-      ],
-    ];
-    for (const plane of planes) {
-      const base = this.vertexCount;
-      for (const c of plane) {
-        this.positions.push(c[0], c[1], c[2]);
-        // Plant quads face up, so the sun lights their tops and the sky fill keeps them alive.
-        this.normals.push(0, 1, 0);
-        this.uvs.push(tile.u0 + (tile.u1 - tile.u0) * c[3], tile.v0 + (tile.v1 - tile.v0) * c[4]);
-        this.colors.push(tint[0], tint[1], tint[2]);
-      }
-      this.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
-      this.vertexCount += 4;
-    }
-  }
-
-  /** The finished BufferGeometry, or null when nothing was added. */
-  build() {
-    if (this.vertexCount === 0) return null;
+  /** Fold the accumulated arrays into a single indexed BufferGeometry. */
+  toGeometry() {
+    if (this.positions.length === 0) return null;
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(this.positions, 3));
     geometry.setAttribute('normal', new THREE.Float32BufferAttribute(this.normals, 3));
@@ -169,121 +108,127 @@ class MeshBuilder {
   }
 }
 
-/** One block's occupancy as a 0/1 weight, for the AO sum. */
-function solidAt(world, x, y, z) {
-  return world.isOpaque(x, y, z) ? 1 : 0;
-}
-
-/**
- * The AO level of one corner, from the three blocks around it in the face's outer cell: the two edge
- * neighbours and the diagonal. A corner between two walls is fully dark; a lone wall shades it once.
- */
-function cornerOcclusion(world, x, y, z, face, corner) {
-  const [nx0, ny0, nz0] = face.normal;
-  const ax = face.axes[0];
-  const az = face.axes[1];
-  const nx = x + nx0;
-  const ny = y + ny0;
-  const nz = z + nz0;
-  const da = corner[ax] === 0 ? -1 : 1;
-  const db = corner[az] === 0 ? -1 : 1;
-  const oax = ax === 0 ? [da, 0, 0] : ax === 1 ? [0, da, 0] : [0, 0, da];
-  const oaz = az === 0 ? [db, 0, 0] : az === 1 ? [0, db, 0] : [0, 0, db];
-  const side1 = solidAt(world, nx + oax[0], ny + oax[1], nz + oax[2]);
-  const side2 = solidAt(world, nx + oaz[0], ny + oaz[1], nz + oaz[2]);
-  // Two walls meeting at the corner close it off entirely, whatever the diagonal says.
-  if (side1 === 1 && side2 === 1) return 0;
-  const both = solidAt(world, nx + oax[0] + oaz[0], ny + oax[1] + oaz[1], nz + oax[2] + oaz[2]);
-  return 3 - (side1 + side2 + both);
-}
-
-/** The band of a chunk's columns that can hold blocks, as {low, high}; high stays below low when empty. */
-function occupiedBand(world, x0, z0) {
-  const height = world.height;
-  let low = height;
-  let high = -1;
-  for (let z = z0; z < z0 + CHUNK; z += 1) {
-    for (let x = x0; x < x0 + CHUNK; x += 1) {
-      for (let y = 0; y < height; y += 1) {
-        if (world.get(x, y, z) === AIR) continue;
-        if (y < low) low = y;
-        break;
-      }
-      for (let y = height - 1; y >= 0; y -= 1) {
-        if (world.get(x, y, z) === AIR) continue;
-        if (y > high) high = y;
-        break;
-      }
-    }
+/** A crossed-billboard builder for plants: two diagonal quads sharing one cell. */
+class PlantBuilder {
+  constructor() {
+    this.positions = [];
+    this.normals = [];
+    this.uvs = [];
+    this.colors = [];
+    this.indices = [];
   }
-  return { low, high };
+
+  /** Add one diagonal quad, tinted by the block's colour. */
+  pushQuad(corners, color) {
+    const base = this.positions.length / 3;
+    for (const [px, py, pz, u, v] of corners) {
+      this.positions.push(px, py, pz);
+      this.normals.push(0, 1, 0);
+      this.uvs.push(u, v);
+      this.colors.push(color.r, color.g, color.b);
+    }
+    this.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+
+  toGeometry() {
+    if (this.positions.length === 0) return null;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(this.positions, 3));
+    geometry.setAttribute('normal', new THREE.Float32BufferAttribute(this.normals, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(this.uvs, 2));
+    geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(this.colors), 3));
+    geometry.setIndex(this.indices);
+    geometry.computeBoundingSphere();
+    return geometry;
+  }
 }
 
-/**
- * Mesh one chunk: returns `{ solid, glow, plants }` geometries (null where nothing is drawn). `world`
- * must offer get(x,y,z), isOpaque(x,y,z) and height, and `uv` maps a tile index to its coordinates.
- */
-export function meshChunk(world, chunkX, chunkZ, uv) {
+/** The tile's UV rectangle in the atlas, for a given tile index. */
+function tileUV(tileIndex, uv) {
+  const col = tileIndex % 4;
+  const row = Math.floor(tileIndex / 4);
+  const size = uv.tile;
+  return {
+    u0: col * size,
+    v0: 1 - (row + 1) * size,
+    u1: (col + 1) * size,
+    v1: 1 - row * size,
+  };
+}
+
+/** A face's UVs, mapped from the block's tile into the atlas. */
+function faceUVs(tileIndex, uv) {
+  const { u0, v0, u1, v1 } = tileUV(tileIndex, uv);
+  return [u0, v1, u1, v1, u1, v0, u0, v0];
+}
+
+/** Write the face's UVs into the builder's last four corners. */
+function applyUVs(builder, tileIndex, uv, face) {
+  const uvs = faceUVs(tileIndex, uv);
+  const start = builder.uvs.length - 8;
+  for (let i = 0; i < 8; i += 1) builder.uvs[start + i] = uvs[i];
+}
+
+/** The block's colour, taken from its texture tile's average. */
+function blockColor(id) {
+  const def = BLOCKS[id];
+  return new THREE.Color(def.color);
+}
+
+/** Mesh one chunk of the world: solid, glowing and plant geometry. */
+export function meshChunk(world, cx, cz, uv) {
   const solid = new MeshBuilder();
   const glow = new MeshBuilder();
-  const plants = new MeshBuilder();
-  const x0 = chunkX * CHUNK;
-  const z0 = chunkZ * CHUNK;
+  const plants = new PlantBuilder();
+  const baseX = cx * CHUNK;
+  const baseZ = cz * CHUNK;
 
-  // Most of a chunk is empty air, so only the band of rows that holds blocks is walked.
-  const { low, high } = occupiedBand(world, x0, z0);
-  if (high < 0) return { solid: null, glow: null, plants: null };
-
-  for (let z = z0; z < z0 + CHUNK; z += 1) {
-    for (let x = x0; x < x0 + CHUNK; x += 1) {
-      for (let y = low; y <= high; y += 1) {
+  for (let lz = 0; lz < CHUNK; lz += 1) {
+    for (let lx = 0; lx < CHUNK; lx += 1) {
+      const x = baseX + lx;
+      const z = baseZ + lz;
+      for (let y = 0; y < world.height; y += 1) {
         const id = world.get(x, y, z);
         if (id === AIR) continue;
         const def = BLOCKS[id];
-        const lx = x - x0;
-        const lz = z - z0;
-        if (def.plant === true) {
-          const sway = 0.92 + hash2(x * 3 + z * 11, y * 7, 17) * 0.13;
-          plants.plant(lx, y, lz, uv(def.tile.top), [sway, sway * 1.02, sway * 0.93]);
+        if (isPlant(id)) {
+          // A crossed billboard: two diagonal quads, each tinted by the plant's colour.
+          const color = blockColor(id);
+          const { u0, v0, u1, v1 } = tileUV(def.tile.side, uv);
+          const corners = [
+            [x, y, z, u0, v1],
+            [x + 1, y, z + 1, u1, v1],
+            [x + 1, y + 1, z + 1, u1, v0],
+            [x, y + 1, z, u0, v0],
+          ];
+          plants.pushQuad(corners, color);
+          const corners2 = [
+            [x + 1, y, z, u0, v1],
+            [x, y, z + 1, u1, v1],
+            [x, y + 1, z + 1, u1, v0],
+            [x + 1, y + 1, z, u0, v0],
+          ];
+          plants.pushQuad(corners2, color);
           continue;
         }
-        const builder = def.glow ? glow : solid;
-        // A shade of difference per block keeps a wall of one material from looking poured.
-        const colorScale = 0.95 + hash2(x * 7 + y * 13, z * 5 + y * 3, 91) * 0.1;
-        for (let f = 0; f < FACES.length; f += 1) {
-          const face = FACES[f];
-          const n = face.normal;
-          if (world.isOpaque(x + n[0], y + n[1], z + n[2])) continue;
-          const tile = uv(def.tile[face.tile]);
-          const c = face.corners;
-          const ao = def.glow
-            ? null
-            : [
-                cornerOcclusion(world, x, y, z, face, c[0]),
-                cornerOcclusion(world, x, y, z, face, c[1]),
-                cornerOcclusion(world, x, y, z, face, c[2]),
-                cornerOcclusion(world, x, y, z, face, c[3]),
-              ];
-          builder.quad(
-            [
-              [lx + c[0][0], y + c[0][1], lz + c[0][2], c[0][3], c[0][4]],
-              [lx + c[1][0], y + c[1][1], lz + c[1][2], c[1][3], c[1][4]],
-              [lx + c[2][0], y + c[2][1], lz + c[2][2], c[2][3], c[2][4]],
-              [lx + c[3][0], y + c[3][1], lz + c[3][2], c[3][3], c[3][4]],
-            ],
-            face.normal,
-            face.shade,
-            TINTS[f],
-            tile,
-            colorScale,
-            ao,
-          );
+        const target = isGlowing(id) ? glow : solid;
+        const color = blockColor(id);
+        for (let face = 0; face < 6; face += 1) {
+          const [nx, ny, nz] = NORMALS[face];
+          if (isOpaque(world, x + nx, y + ny, z + nz)) continue;
+          target.pushFace(face, x, y, z, color);
+          applyUVs(target, def.tile.side, uv, face);
         }
       }
     }
   }
 
-  return { solid: solid.build(), glow: glow.build(), plants: plants.build() };
+  return {
+    solid: solid.toGeometry(),
+    glow: glow.toGeometry(),
+    plants: plants.toGeometry(),
+  };
 }
 
 // Authored in this session.
+// R2 retry: re-authored by Freebuff session 12.

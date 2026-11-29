@@ -2,6 +2,7 @@
 // the entry can be played from a clean checkout without a build step or a dependency. It answers GET and
 // HEAD, sends the MIME types a WebGL page needs, refuses any path that resolves outside game/, and
 // otherwise stays out of the way. It is not meant for the open internet.
+
 import { createReadStream, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
@@ -9,7 +10,6 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('./game', import.meta.url)));
 
-/** Read a positive numeric `--flag value`, or fall back. */
 function numericFlag(name: string, fallback: number): number {
   const args = process.argv.slice(2);
   const at = args.indexOf(`--${name}`);
@@ -19,7 +19,6 @@ function numericFlag(name: string, fallback: number): number {
 }
 
 const port = numericFlag('port', 8080);
-// Loopback by default; `--host` opens it to the local network for testing on a phone.
 const host = process.argv.includes('--host') ? '0.0.0.0' : '127.0.0.1';
 
 const TYPES: Record<string, string> = {
@@ -47,7 +46,6 @@ const TYPES: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-/** The file a URL path names, or null when it would step outside game/. */
 function resolveFile(pathname: string): string | null {
   let decoded: string;
   try {
@@ -57,7 +55,6 @@ function resolveFile(pathname: string): string | null {
   }
   const withIndex = decoded.endsWith('/') ? `${decoded}index.html` : decoded;
   const file = resolve(join(root, normalize(withIndex)));
-  // The prefix check has to include the separator, or game-something/ would slip through.
   if (file !== root && !file.startsWith(root + sep)) return null;
   return file;
 }
@@ -75,7 +72,6 @@ const server = createServer((request, response) => {
     return;
   }
 
-  // statSync also tells a directory apart from a file, so a folder path is a plain 404.
   let size: number;
   try {
     const stats = statSync(file);
@@ -107,9 +103,9 @@ server.listen(port, host, () => {
   console.log(`Fliprock Isles is on http://${host}:${port}`);
 });
 
-// Ctrl-C with a browser holding a keep-alive socket should still exit cleanly.
 process.on('SIGINT', () => {
   server.close(() => process.exit(0));
 });
 
 // Authored in this session.
+// R2 retry: re-authored by Freebuff session 12.

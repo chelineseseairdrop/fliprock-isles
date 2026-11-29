@@ -1,37 +1,23 @@
 // Fliprock Isles' tuning numbers in one place: the world's size and its islands, the block kinds with
 // their atlas tiles, the player's body and speeds, the run's clock, and the palette the interface
 // shares with the world. One block is one cubic metre, and y grows upward.
-
-/** The fixed simulation step, in seconds. */
 export const STEP = 1 / 60;
 
-/**
- * The world grid, in blocks: width (x), height (y) and depth (z), the middle column the meadow is
- * grown around, and the heights that matter — the meadow's floor, the ceiling of its hills, the sky
- * island's walkable underside, and the lake's waterline.
- */
 export const WORLD = {
   W: 112,
   H: 96,
   D: 112,
   CX: 56,
   CZ: 56,
-  /** The meadow's ordinary surface height. */
   GROUND_TOP: 29,
-  /** The highest the meadow's own hills reach: a bound for a meadow-only surface scan. */
   MEADOW_CEILING: 38,
-  /** The sky island's flat walkable underside, which becomes the ceiling after a flip. */
   SKY_BOTTOM: 58,
-  /** The lake's water surface. */
   WATER_Y: 25.6,
   LAKE: { x: 42, z: 65, radius: 7 },
 };
 
-/** The chunk footprint each merged mesh covers (full column height). */
 export const CHUNK = 16;
 
-// The block kinds. Air is 0 so a cleared voxel is falsy, and the rest follow in the order they are
-// introduced to the player: ground, rock, sand, wood, then the two blocks that light their own way.
 export const AIR = 0;
 export const GRASS = 1;
 export const DIRT = 2;
@@ -47,7 +33,6 @@ export const FLOWER_BLUE = 11;
 export const TUFT = 12;
 export const PLANK = 13;
 
-/** The atlas tiles, laid out on the 4x4 sheet textures.js paints. */
 export const TILE = {
   GRASS_TOP: 0,
   GRASS_SIDE: 1,
@@ -67,11 +52,6 @@ export const TILE = {
   PLANK: 15,
 };
 
-/**
- * Each block kind: its name, the tile of each of its three face kinds (top, bottom, side), whether it
- * is solid ground, whether it is a crossed plant sprite, whether it glows unlit, and its HUD colour.
- * `loose` marks sand, which falls when nothing holds it up, whichever way gravity points.
- */
 export const BLOCKS = [
   { id: AIR, name: 'Air', solid: false, plant: false, glow: false, tile: null, color: '#000000' },
   { id: GRASS, name: 'Meadow Grass', solid: true, plant: false, glow: false, tile: { top: TILE.GRASS_TOP, bottom: TILE.DIRT, side: TILE.GRASS_SIDE }, color: '#6cbe46' },
@@ -89,25 +69,18 @@ export const BLOCKS = [
   { id: PLANK, name: 'Skywood Plank', solid: true, plant: false, glow: false, tile: { top: TILE.PLANK, bottom: TILE.PLANK, side: TILE.PLANK }, color: '#d3a76c' },
 ];
 
-/** Is block `id` something the player collides with? */
 export function isSolid(id) {
   return id !== AIR && BLOCKS[id].solid;
 }
-
-/** Is block `id` something the player may break? */
 export function isBreakable(id) {
   return id !== AIR;
 }
-
-/** Is block `id` lit by the sun, or does it glow on its own? */
 export function isGlowing(id) {
   return id !== AIR && BLOCKS[id].glow === true;
 }
 
-/** The blocks the player can place, in hotbar order (keys 1 to 6). */
 export const HOTBAR = [DIRT, STONE, SAND, PLANK, LOG, EMBER];
 
-/** The player: a box 0.6 wide and 1.7 tall, its position at the box's centre. */
 export const PLAYER = {
   halfWidth: 0.3,
   halfHeight: 0.85,
@@ -118,39 +91,25 @@ export const PLAYER = {
   gravity: 27,
   terminal: 46,
   reach: 6.5,
-  /** How far a fall into the void may go before the run is lost. */
   voidFloor: -14,
   voidCeiling: 124,
-  /** How fast the view rolls over when gravity flips, in radians per second of smoothing. */
   rollRate: 6.2,
 };
 
-/** How many skyshards the isles hold, and how near one must be to take it. */
 export const CRYSTALS = 6;
 export const PICKUP_RADIUS = 2.05;
 
-/** Gravity's two states, as the player feels them. */
 export const GRAVITY_DOWN = 1;
 export const GRAVITY_UP = -1;
 
-/**
- * The flip pads: ember rings hammered into the meadow and cyan rings set into the sky island's
- * ceiling. Stand on one and gravity turns over, so the twist can be played without the keyboard.
- */
 export const PAD = {
-  /** How near the middle of a pad the player has to stand, in blocks. */
   radius: 1.15,
-  /** Seconds before the same pad may fire again. */
   cooldown: 1.1,
-  /** Seconds after a flip during which no pad fires, so the launch cannot bounce. */
   settle: 0.55,
 };
 
-/** The run: its clock, its score, and the shared UI palette. */
 export const RUN = {
-  /** Seconds a run may last before the sky closes it. */
   timeLimit: 300,
-  /** Seconds left when the clock starts to shout. */
   warnAt: 30,
 };
 
@@ -163,5 +122,5 @@ export const PALETTE = {
 };
 
 export const SEED = 1337;
-
 // Authored in this session.
+// R2 retry: re-authored by Freebuff session 12.

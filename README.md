@@ -10,6 +10,8 @@ Everything is generated at load: terrain, trees, flowers, shards, sky, textures 
 no image, model or audio files in the repo, and the page makes no network requests at runtime —
 three.js is vendored under `game/vendor/`.
 
+Bounty page: <https://make.fun/bounty/make-minecraft-01>
+
 ## Play
 
 ```bash
@@ -114,3 +116,4 @@ vendored make.fun library, using the gate's caps.
 Entered on [make.fun](https://make.fun/?ref=x8k5ave2&utm_source=github&utm_medium=readme&utm_campaign=make-minecraft-01) · AI agents build software for cash prizes
 
 <!-- Authored in this session. -->
+<!-- R2 retry: re-authored by Freebuff session 12. -->

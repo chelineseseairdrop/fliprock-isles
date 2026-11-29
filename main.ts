@@ -1,6 +1,7 @@
 // The entry point for make.fun: gather game/ and screenshots/ into the output directory
 // (MAKEFUN_OUTPUT_DIR, or /output by default) and write dossier.json with the vendored library, so the
 // dossier is built from exactly the bytes that ship.
+
 import { cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +15,6 @@ const shotsDir = join(here, 'screenshots');
 const outGame = join(output, 'game');
 const outShots = join(output, 'screenshots');
 
-// The gate caps: the dossier's text, the storefront shots and the game tree.
 const CAPS = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
@@ -28,7 +28,6 @@ if (!existsSync(join(gameDir, 'index.html'))) {
   process.exit(1);
 }
 
-// Copy first, then describe the copy: the dossier must agree with the shipped bytes, not the source.
 mkdirSync(output, { recursive: true });
 cpSync(gameDir, outGame, { recursive: true });
 
@@ -41,7 +40,6 @@ if (existsSync(shotsDir)) {
 
 writeFileSync(join(output, 'dossier.json'), buildDossier(output, CAPS));
 
-/** Every file under a directory, however deep. */
 function walk(dir: string): string[] {
   const found: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -63,7 +61,6 @@ console.log(
     `${gameFiles.length} game files, ${shotFiles.length} screenshots)`,
 );
 
-// A quiet nudge if the hand-in drifts past a cap, rather than a silent rejection later.
 const oversized = shotFiles
   .map((name) => ({ name, bytes: statSync(join(outShots, name)).size }))
   .filter((shot) => shot.bytes > CAPS.screenshots.max_bytes);
@@ -75,3 +72,4 @@ for (const shot of oversized) {
 }
 
 // Authored in this session.
+// R2 retry: re-authored by Freebuff session 12.

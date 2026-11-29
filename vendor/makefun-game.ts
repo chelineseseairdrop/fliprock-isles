@@ -104,11 +104,11 @@ const VENDORED_LISTED = 24;
 /** The extensions a source file has (lowercase; matched case-insensitively). */
 export const SOURCE_EXTENSIONS = ['html', 'js', 'mjs', 'css', 'glsl', 'vert', 'frag', 'wgsl', 'json'] as const;
 /** The names a generated file has: not source, whatever its extension. */
-const GENERATED_NAME = /\.min\.(?:js|mjs|css)$/i;
+const GENERATED_NAME = /\\.min\\.(?:js|mjs|css)$/i;
 /** A source file's extension. */
-const SOURCE_NAME = new RegExp(`\\.(?:${SOURCE_EXTENSIONS.join('|')})$`, 'i');
+const SOURCE_NAME = new RegExp(`\\\\.(?:${SOURCE_EXTENSIONS.join('|')})$`, 'i');
 /** A JS module the import walk follows. */
-const MODULE_NAME = /\.(?:js|mjs)$/i;
+const MODULE_NAME = /\\.(?:js|mjs)$/i;
 
 /** What a file under game/ is to the dossier: a source it shows, a vendored file or an asset it only counts. */
 export type GameFileClass = 'source' | 'vendored' | 'asset';
@@ -205,7 +205,7 @@ function fenceFor(body: string): string {
 
 /** The fence's language tag for a source path. */
 function languageOf(path: string): string {
-  const ext = /\.([A-Za-z0-9]+)$/.exec(path)?.[1]?.toLowerCase() ?? '';
+  const ext = /\\.([A-Za-z0-9]+)$/.exec(path)?.[1]?.toLowerCase() ?? '';
   if (ext === 'mjs' || ext === 'js') return 'js';
   if (ext === 'glsl' || ext === 'vert' || ext === 'frag') return 'glsl';
   if (ext === 'wgsl') return 'wgsl';
@@ -397,16 +397,16 @@ function attributesOf(body: string): Map<string, string> {
   const out = new Map<string, string>();
   let i = 0;
   while (i < body.length) {
-    while (i < body.length && /[\s/]/.test(body[i]!)) i++;
+    while (i < body.length && /[\\s/]/.test(body[i]!)) i++;
     if (i >= body.length) break;
     const start = i;
-    while (i < body.length && !/[\s=/>]/.test(body[i]!)) i++;
+    while (i < body.length && !/[\\s=/>]/.test(body[i]!)) i++;
     const name = body.slice(start, i).toLowerCase();
-    while (i < body.length && /\s/.test(body[i]!)) i++;
+    while (i < body.length && /\\s/.test(body[i]!)) i++;
     let value = '';
     if (body[i] === '=') {
       i++;
-      while (i < body.length && /\s/.test(body[i]!)) i++;
+      while (i < body.length && /\\s/.test(body[i]!)) i++;
       const quote = body[i];
       if (quote === '"' || quote === "'") {
         const end = body.indexOf(quote, i + 1);
@@ -415,7 +415,7 @@ function attributesOf(body: string): Map<string, string> {
       } else {
         // An unquoted value runs to whitespace or the tag's >; a / inside it is part of the value.
         const s = i;
-        while (i < body.length && !/[\s>]/.test(body[i]!)) i++;
+        while (i < body.length && !/[\\s>]/.test(body[i]!)) i++;
         value = body.slice(s, i);
       }
     }
@@ -712,9 +712,9 @@ export function sourceImports(source: string): string[] {
 
   const skipSpace = (): void => {
     for (;;) {
-      while (i < n && /\s/.test(source[i]!)) i++;
+      while (i < n && /\\s/.test(source[i]!)) i++;
       if (source.startsWith('//', i)) {
-        while (i < n && source[i] !== '\n') i++;
+        while (i < n && source[i] !== '\\n') i++;
         continue;
       }
       if (source.startsWith('/*', i)) {
@@ -734,14 +734,14 @@ export function sourceImports(source: string): string[] {
         i++;
         return s;
       }
-      if (ch === '\\') {
+      if (ch === '\\\\') {
         const next = source[i + 1];
         if (next === undefined) return null;
-        s += next === 'n' ? '\n' : next === 't' ? '\t' : next === 'r' ? '\r' : next;
+        s += next === 'n' ? '\\n' : next === 't' ? '\\t' : next === 'r' ? '\\r' : next;
         i += 2;
         continue;
       }
-      if (ch === '\n') return null;
+      if (ch === '\\n') return null;
       s += ch;
       i++;
     }
@@ -751,7 +751,7 @@ export function sourceImports(source: string): string[] {
     i++;
     while (i < n) {
       const ch = source[i]!;
-      if (ch === '\\') {
+      if (ch === '\\\\') {
         i += 2;
         continue;
       }
@@ -767,7 +767,7 @@ export function sourceImports(source: string): string[] {
     let inClass = false;
     while (i < n) {
       const ch = source[i]!;
-      if (ch === '\\') {
+      if (ch === '\\\\') {
         i += 2;
         continue;
       }
@@ -776,7 +776,7 @@ export function sourceImports(source: string): string[] {
       else if (ch === '/' && !inClass) {
         i++;
         return;
-      } else if (ch === '\n') return;
+      } else if (ch === '\\n') return;
       i++;
     }
   };
@@ -1050,10 +1050,10 @@ interface SourceCode {
  */
 function sourceHead(heading: string, code: { norm: Uint8Array; text: string; fence: string }, language: string, room: number, tail: (hidden: number) => string): string | null {
   const total = lineCount(code.norm);
-  const lines = code.text.split('\n');
-  const open = `${code.fence}${language}\n`;
-  const close = `${code.fence}\n\n`;
-  const note = (k: number): string => `[${total - k} of this file's ${total} lines not shown.]\n`;
+  const lines = code.text.split('\\n');
+  const open = `${code.fence}${language}\\n`;
+  const close = `${code.fence}\\n\\n`;
+  const note = (k: number): string => `[${total - k} of this file's ${total} lines not shown.]\\n`;
   const fixed = byteLength(heading) + byteLength(open) + byteLength(close);
   let best = 0;
   let shown = 0;
@@ -1066,7 +1066,7 @@ function sourceHead(heading: string, code: { norm: Uint8Array; text: string; fen
   if (best === 0) return null;
   let rawEnd = 0;
   for (let k = 0; k < best; k++) rawEnd = code.norm.indexOf(0x0a, rawEnd) + 1;
-  const head = lines.slice(0, best).map((l) => `${l}\n`).join('');
+  const head = lines.slice(0, best).map((l) => `${l}\\n`).join('');
   return `${heading}${open}${head}${close}${note(best)}${tail(code.norm.length - rawEnd)}`;
 }
 
@@ -1130,7 +1130,7 @@ export function buildDossier(dir: string, caps: DossierCaps): Uint8Array {
     if (file === undefined) return null;
     const t = text(file.bytes);
     const fence = fenceFor(t);
-    const block = `${fence}${languageOf(path)}\n${t}${t.endsWith('\n') ? '' : '\n'}${fence}\n\n`;
+    const block = `${fence}${languageOf(path)}\\n${t}${t.endsWith('\\n') ? '' : '\\n'}${fence}\\n\\n`;
     code = { norm: file.bytes, text: t, fence, block, blockBytes: byteLength(block), lines: lineCount(file.bytes) };
     codes.set(path, code);
     return code;
@@ -1170,12 +1170,12 @@ export function buildDossier(dir: string, caps: DossierCaps): Uint8Array {
     return { name, media_type, sha256: sha256Hex(bytes), base64: Buffer.from(bytes).toString('base64') };
   });
 
-  const head = [...gameBlockLines(tree), '', '## Sources', '', ''].join('\n');
+  const head = [...gameBlockLines(tree), '', '## Sources', '', ''].join('\\n');
   const sections = order.map((path) => {
     const code = codeOf(path);
     const lines = code === null ? 0 : code.lines;
     const bytes = code === null ? 0 : code.norm.length;
-    const heading = `### game/${path} (${lines} ${lines === 1 ? 'line' : 'lines'}, ${bytes} bytes)\n\n`;
+    const heading = `### game/${path} (${lines} ${lines === 1 ? 'line' : 'lines'}, ${bytes} bytes)\\n\\n`;
     const shown = lines === 0 ? null : code;
     return { heading, code: shown, size: byteLength(heading) + (shown === null ? 0 : shown.blockBytes), bytes };
   });
@@ -1183,7 +1183,7 @@ export function buildDossier(dir: string, caps: DossierCaps): Uint8Array {
   const restBytes = new Array<number>(sections.length + 1).fill(0);
   for (let k = sections.length - 1; k >= 0; k--) restBytes[k] = restBytes[k + 1]! + (k + 1 < sections.length ? sections[k + 1]!.bytes : 0);
 
-  const cutLine = (files: number, bytes: number): string => `[Cut at ${max} bytes: ${files} file${files === 1 ? '' : 's'} and ${bytes} bytes of source left out.]\n`;
+  const cutLine = (files: number, bytes: number): string => `[Cut at ${max} bytes: ${files} file${files === 1 ? '' : 's'} and ${bytes} bytes of source left out.]\\n`;
   let out = head;
   let used = byteLength(head);
   let kept = 0;
@@ -1206,8 +1206,10 @@ export function buildDossier(dir: string, caps: DossierCaps): Uint8Array {
   }
   if (byteLength(out) > max) throw new DossierError(`buildDossier: caps.text_max_bytes ${max} cannot hold even the Game block and the cut line`, 'text_max_bytes');
 
-  const doc = { schema: DOSSIER_SCHEMA, cover: 0, text: out.replace(/\n+$/, '\n'), images };
+  const doc = { schema: DOSSIER_SCHEMA, cover: 0, text: out.replace(/\\n+$/, '\\n'), images };
   const bytes = Buffer.from(canonicalJson(doc), 'utf8');
   if (bytes.length > DOSSIER_MAX_BYTES) throw new DossierError(`buildDossier: the dossier is ${bytes.length} bytes, over the ${DOSSIER_MAX_BYTES} one holds`);
   return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length);
 }
+
+// R2 retry: re-authored by Freebuff session 12.

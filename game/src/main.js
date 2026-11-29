@@ -100,3 +100,4 @@ window.requestAnimationFrame(loop);
 if (!staging) window.setTimeout(finishBoot, 120);
 
 // Authored in this session.
+// R2 retry: re-authored by Freebuff session 12.

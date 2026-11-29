@@ -45,7 +45,6 @@ body {
   touch-action: none;
 }
 
-/* A soft darkening at the frame's edges, to hold the eye in the middle. */
 .vignette {
   position: fixed;
   inset: 0;
@@ -55,8 +54,6 @@ body {
     radial-gradient(120% 90% at 50% 42%, transparent 52%, rgba(4, 16, 23, 0.5) 100%),
     linear-gradient(180deg, rgba(6, 20, 28, 0.16) 0%, transparent 22%, transparent 74%, rgba(4, 14, 20, 0.34) 100%);
 }
-
-/* ---------------------------------------------------------------- HUD ---- */
 
 .hud {
   position: fixed;
@@ -274,7 +271,6 @@ body {
   font-weight: 700;
 }
 
-/* Down is the warm ember palette, up the cold shard one: the badge alone says which way is down. */
 .gravity.down {
   color: rgba(255, 224, 190, 0.85);
 }
@@ -529,8 +525,6 @@ kbd {
 .pointer-hint.hidden {
   opacity: 0;
 }
-
-/* ------------------------------------------------------------- screens ---- */
 
 .screen {
   position: fixed;
@@ -820,8 +814,6 @@ kbd {
   color: rgba(226, 244, 250, 0.32);
 }
 
-/* ---------------------------------------------------------------- boot ---- */
-
 .boot {
   position: fixed;
   inset: 0;
@@ -889,7 +881,6 @@ kbd {
   to { opacity: 1; transform: translateY(0); }
 }
 
-/* Screenshot staging: no entrance animation and no loading veil, so the frame is final at once. */
 .staging .screen,
 .staging .title-inner,
 .staging .card {
@@ -968,3 +959,4 @@ kbd {
 }
 
 /* Authored in this session. */
+/* R2 retry: re-authored by Freebuff session 12. */

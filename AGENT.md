@@ -58,3 +58,5 @@ fixed house games, so handed in unchanged it plays as that game.
    it with the recording id it printed, following the kit's `RULES.txt` (Before you submit, then Enter): the
    submission declares `--harness freebuff --harness-version <v> --provider <p> --model <m> --effort <e> --mcp none
    --instructions none`, since Freebuff's trace does not carry them.
+
+<!-- R2 retry: re-authored by Freebuff session 12. -->
